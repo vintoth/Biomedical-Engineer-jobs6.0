@@ -1,0 +1,791 @@
+'use strict';
+/* Biomedical Job Portal frontend — original design, familiar job-platform
+   workflows (search feed, profile, easy apply, employer pages, messaging). */
+const app = document.getElementById('app');
+let me = null;          // signed-in user {id,email,role,email_verified}
+let myProfile = null;   // candidate profile cache
+let myCompany = null;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtDate = (ms) => ms ? new Date(ms).toLocaleDateString('en-GB',
+  { day: 'numeric', month: 'short', year: 'numeric' }) : 'Not stated';
+const isToday = (ms) => { const d = new Date(ms), t = new Date();
+  return d.getFullYear() === t.getFullYear() && d.getMonth() === t.getMonth() && d.getDate() === t.getDate(); };
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 3400);
+}
+async function api(path, opts = {}) {
+  const r = await fetch(path, {
+    method: opts.method || 'GET',
+    headers: { 'Content-Type': 'application/json' },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `Request failed (${r.status})`);
+  return data;
+}
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+const initials = (name, email) => (name || email || '?').trim().split(/\s+/)
+  .map(w => w[0]).slice(0, 2).join('').toUpperCase();
+function avatarHtml(photoId, name, email, cls = 'avatar') {
+  if (photoId) return `<span class="${cls}"><img src="/api/files/${photoId}" alt=""></span>`;
+  return `<span class="${cls}" aria-hidden="true">${esc(initials(name, email))}</span>`;
+}
+function matchBadge(job) {
+  if (job.match_percent === null || job.match_percent === undefined) return '';
+  const cls = job.match_percent >= 70 ? '' : job.match_percent >= 45 ? 'mid' : 'low';
+  return `<span class="match-badge ${cls}" title="Estimated match with your resume/profile">${job.match_percent}% matched</span>`;
+}
+function jobCard(job) {
+  return `<article class="card job-card">
+    <div class="job-top">
+      <div>
+        ${job.is_sample ? '<span class="chip gold">SAMPLE</span>' : ''}
+        <span class="chip">${esc(job.region)}</span>
+        <span class="chip grey">${esc(job.category)}</span>
+        <h3><a href="#/job/${job.id}">${esc(job.title)}</a></h3>
+        <div class="job-meta"><strong>${esc(job.company)}</strong> · ${esc(job.location)}${job.country ? ', ' + esc(job.country) : ''} · ${esc(job.job_type)}</div>
+        ${job.salary ? `<div class="job-meta">💰 ${esc(job.salary)}</div>` : ''}
+      </div>
+      ${matchBadge(job)}
+    </div>
+    <p class="source-line">Source: <strong>${esc(job.source_name)}</strong> ·
+      Posted: ${fmtDate(job.posted_at)}${isToday(job.posted_at) ? ' (today)' : ''} ·
+      <span class="deadline">Deadline: ${fmtDate(job.deadline_at)}</span></p>
+    ${job.matched_skills?.length ? `<div>${job.matched_skills.slice(0, 6).map(s => `<span class="chip green">${esc(s)}</span>`).join('')}</div>` : ''}
+    <div class="job-actions">
+      ${job.external && job.source_url
+        ? `<a class="btn" href="${esc(job.source_url)}" target="_blank" rel="noopener noreferrer">Apply Link ↗</a>`
+        : `<a class="btn" href="#/job/${job.id}/apply">Apply</a>`}
+      <a class="btn secondary" href="#/job/${job.id}">Detail Apply</a>
+      ${me?.role === 'candidate' ? `<button class="btn ghost small-btn" data-save="${job.id}">${job.saved ? '♥ Saved' : '♡ Save'}</button>` : ''}
+      ${job.applied ? '<span class="chip green">Applied ✓</span>' : ''}
+    </div>
+  </article>`;
+}
+function bindSaveButtons(root = app) {
+  root.querySelectorAll('[data-save]').forEach(btn => btn.addEventListener('click', async () => {
+    try {
+      const r = await api(`/api/jobs/${btn.dataset.save}/save`, { method: 'POST' });
+      btn.textContent = r.saved ? '♥ Saved' : '♡ Save';
+      toast(r.saved ? 'Job saved.' : 'Removed from saved jobs.');
+    } catch (e) { toast(e.message); }
+  }));
+}
+async function loadMe() {
+  try { me = (await api('/api/me')).user; } catch { me = null; }
+  if (me?.role === 'candidate') {
+    try { myProfile = (await api('/api/profile')).profile; } catch { myProfile = null; }
+  }
+  if (me?.role === 'employer') {
+    try { myCompany = (await api('/api/company')).company; } catch { myCompany = null; }
+  }
+  renderTopActions();
+}
+function renderTopActions() {
+  const el = document.getElementById('topActions');
+  if (!me) {
+    el.innerHTML = `<a class="btn ghost small-btn" href="#/signin">Sign in</a>
+                    <a class="btn small-btn" href="#/signup">Register</a>`;
+    return;
+  }
+  const name = myProfile?.full_name || myCompany?.name || me.email;
+  const photo = myProfile?.photo_file_id || myCompany?.logo_file_id;
+  el.innerHTML = `
+    ${me.role === 'employer' ? '<a class="btn small-btn" href="#/post-job">Post a job</a>' : ''}
+    <a href="#/${me.role === 'employer' ? 'employer' : 'profile'}" title="My profile">${avatarHtml(photo, name, me.email)}</a>
+    <button class="btn ghost small-btn" id="logoutBtn">Sign out</button>`;
+  document.getElementById('logoutBtn').addEventListener('click', async () => {
+    await api('/api/auth/logout', { method: 'POST' });
+    me = null; myProfile = null; myCompany = null; renderTopActions();
+    location.hash = '#/'; toast('Signed out.');
+  });
+}
+function profileSidebar(counts) {
+  if (!me) return `<aside class="sidebar"><section class="card profile-card">
+    <div class="profile-cover"></div>
+    <div class="profile-photo">?</div>
+    <h2>Your profile</h2>
+    <p class="headline">Sign in to see your resume match %, saved jobs and applications.</p>
+    <a class="btn" href="#/signup">Create free account</a>
+    <p class="small muted">Candidates and employers (hospitals, companies, clinics) can register.</p>
+  </section></aside>`;
+  if (me.role === 'employer') return `<aside class="sidebar"><section class="card profile-card">
+    <div class="profile-cover"></div>
+    <div class="profile-photo">${myCompany?.logo_file_id ? `<img src="/api/files/${myCompany.logo_file_id}" alt="">` : esc(initials(myCompany?.name, me.email))}</div>
+    <h2>${esc(myCompany?.name || 'Your company')}</h2>
+    <p class="headline">${esc(myCompany?.industry || 'Employer account')}</p>
+    <p><a class="btn secondary small-btn" href="#/employer">Company & applicants</a></p>
+    <p><a class="btn small-btn" href="#/post-job">Post a job</a></p>
+  </section></aside>`;
+  const p = myProfile || {};
+  return `<aside class="sidebar"><section class="card profile-card">
+    <div class="profile-cover"></div>
+    <a href="#/profile" aria-label="Open my profile"><div class="profile-photo">${p.photo_file_id ? `<img src="/api/files/${p.photo_file_id}" alt="">` : esc(initials(p.full_name, me.email))}</div></a>
+    <h2><a href="#/profile" style="color:inherit">${esc(p.full_name || 'Complete your profile')}</a></h2>
+    <p class="headline">${esc(p.headline || 'Add a headline, e.g. Biomedical Engineer')}</p>
+    ${counts ? `<div class="stat-row">
+      <div><b>${counts.total}</b><span>Applied</span></div>
+      <div><b>${counts.pending}</b><span>Pending</span></div>
+      <div><b>${counts.replied}</b><span>Replied</span></div>
+    </div>` : ''}
+    <p style="margin-top:12px"><a class="btn secondary small-btn" href="#/profile">View / edit profile</a></p>
+    ${!p.resume_file_id ? '<p class="small muted">Upload your resume to see match % on every job.</p>' : ''}
+  </section></aside>`;
+}
+
+// ---------------- pages: home + job search ----------------
+const CATEGORIES = ['Biomedical Engineer', 'Field Service', 'Medical Equipment', 'Clinical Support',
+  'Research', 'Manufacturing & QA', 'Healthcare Technology'];
+function filterBar(f = {}, countries = []) {
+  return `<form class="filters" id="filterForm" aria-label="Job filters">
+    <input name="q" type="search" placeholder="Job title, skill, company…" value="${esc(f.q || '')}" aria-label="Search keywords">
+    <select name="region" aria-label="Region">
+      ${['All', 'India', 'Gulf', 'Worldwide'].map(r => `<option ${f.region === r ? 'selected' : ''}>${r}</option>`).join('')}
+    </select>
+    <select name="country" aria-label="Country">
+      <option value="All">All countries</option>
+      ${countries.map(c => `<option ${f.country === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+    </select>
+    <select name="category" aria-label="Category">
+      <option value="All">All categories</option>
+      ${CATEGORIES.map(c => `<option ${f.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+    </select>
+    <select name="type" aria-label="Job type">
+      ${['All', 'Full-time', 'Part-time', 'Contract', 'Internship'].map(t => `<option value="${t}" ${f.type === t ? 'selected' : ''}>${t === 'All' ? 'All types' : t}</option>`).join('')}
+    </select>
+    <select name="sort" aria-label="Sort">
+      <option value="new" ${f.sort === 'new' ? 'selected' : ''}>Newest first</option>
+      <option value="match" ${f.sort === 'match' ? 'selected' : ''}>Best match</option>
+      <option value="deadline" ${f.sort === 'deadline' ? 'selected' : ''}>Deadline soon</option>
+    </select>
+    <button class="btn" type="submit">Search jobs</button>
+  </form>`;
+}
+async function fetchJobs(f = {}) {
+  const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v && v !== 'All'));
+  return api('/api/jobs?' + qs.toString());
+}
+async function pageHome() {
+  app.innerHTML = `<section class="hero">
+      <h1>Biomedical engineering jobs, in one place.</h1>
+      <p>Clinical engineering, medical equipment and field service jobs in <strong>India</strong>,
+      <strong>Gulf countries</strong> and <strong>worldwide</strong>. Create your profile once,
+      see your resume match on every job, and track every application.</p>
+      <form class="searchbar" id="heroSearch">
+        <input name="q" type="search" placeholder="Biomedical Engineer, FSE, Technician…" aria-label="Job search">
+        <input name="where" type="search" placeholder="City or country (Dubai, Chennai, India…)" aria-label="Location">
+        <button class="btn" type="submit">Find jobs</button>
+      </form>
+    </section>
+    <div class="layout"><div id="side">${profileSidebar()}</div>
+      <section><h2>Latest biomedical jobs</h2><div id="jobList"><p class="loading">Loading jobs…</p></div></section>
+    </div>`;
+  document.getElementById('heroSearch').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const q = [fd.get('q'), fd.get('where')].filter(Boolean).join(' ');
+    location.hash = '#/jobs?q=' + encodeURIComponent(q);
+  });
+  const { jobs, last_scan } = await fetchJobs({ sort: me?.role === 'candidate' ? 'match' : 'new' });
+  document.getElementById('jobList').innerHTML =
+    (last_scan ? `<p class="small muted">Job sources last scanned: ${fmtDate(last_scan.finished_at || last_scan.started_at)} (scan runs twice a day when configured).</p>` : '') +
+    (jobs.length ? jobs.slice(0, 20).map(jobCard).join('')
+      : '<section class="card"><h3>No jobs yet</h3><p class="muted">No listings right now. Employers can post a job, and the twice-daily scan adds feed listings when configured.</p></section>');
+  bindSaveButtons();
+}
+async function pageJobs(params) {
+  const f = Object.fromEntries(params.entries());
+  app.innerHTML = `<h1>Search biomedical jobs</h1><div id="filters"></div>
+    <div class="layout"><div id="side">${profileSidebar()}</div>
+    <section id="results"><p class="loading">Searching…</p></section></div>`;
+  const data = await fetchJobs(f);
+  document.getElementById('filters').innerHTML = filterBar(f, data.countries);
+  document.getElementById('filterForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const qs = new URLSearchParams([...fd.entries()].filter(([, v]) => v && v !== 'All'));
+    location.hash = '#/jobs?' + qs.toString();
+  });
+  document.getElementById('results').innerHTML =
+    `<p class="muted">${data.jobs.length} job(s) found${me?.role === 'candidate' && myProfile?.resume_file_id ? ' · match % is an estimate from your resume/profile keywords' : ''}</p>` +
+    (data.jobs.length ? data.jobs.map(jobCard).join('')
+      : '<section class="card"><h3>No matching jobs</h3><p class="muted">Try a broader keyword, another country, or clear filters. Create a job alert on your dashboard to be notified.</p></section>');
+  bindSaveButtons();
+}
+
+// ---------------- job detail (full screen) + apply next page ----------------
+async function pageJobDetail(id) {
+  const { job } = await api('/api/jobs/' + id);
+  document.title = `${job.title} at ${job.company} — Biomedical Job Portal`;
+  app.innerHTML = `<p><a href="#/jobs">← Back to jobs</a></p>
+  <article class="card detail-hero">
+    <div class="job-top"><div>
+      ${job.is_sample ? '<span class="chip gold">SAMPLE LISTING</span>' : ''}
+      <span class="chip">${esc(job.region)}</span> <span class="chip grey">${esc(job.category)}</span>
+      <h1>${esc(job.title)}</h1>
+      <p class="job-meta"><strong>${esc(job.company)}</strong> · ${esc(job.location)}${job.country ? ', ' + esc(job.country) : ''}</p>
+    </div>${matchBadge(job)}</div>
+    <dl class="kv">
+      <dt>Source portal</dt><dd>${esc(job.source_name)}${job.external ? ' (external posting)' : ''}</dd>
+      <dt>Posted date</dt><dd>${fmtDate(job.posted_at)}</dd>
+      <dt>Application deadline</dt><dd class="deadline">${fmtDate(job.deadline_at)}</dd>
+      <dt>Job type</dt><dd>${esc(job.job_type)}</dd>
+      ${job.salary ? `<dt>Salary</dt><dd>${esc(job.salary)}</dd>` : ''}
+      ${job.qualification ? `<dt>Qualification</dt><dd>${esc(job.qualification)}</dd>` : ''}
+      ${job.keywords ? `<dt>Keywords</dt><dd>${job.keywords.split(',').map(k => `<span class="chip">${esc(k.trim())}</span>`).join('')}</dd>` : ''}
+      ${job.matched_skills?.length ? `<dt>Your matched skills</dt><dd>${job.matched_skills.map(s => `<span class="chip green">${esc(s)}</span>`).join('')}</dd>` : ''}
+      ${job.missing_skills?.length ? `<dt>Skills to add</dt><dd>${job.missing_skills.map(s => `<span class="chip gold">${esc(s)}</span>`).join('')}</dd>` : ''}
+    </dl>
+    <h2>Job description</h2>
+    <p style="white-space:pre-wrap">${esc(job.description || 'No description provided. Check the original posting.')}</p>
+    <div class="job-actions">
+      ${job.external && job.source_url
+        ? `<a class="btn" href="${esc(job.source_url)}" target="_blank" rel="noopener noreferrer">Apply Link — original site ↗</a>` : ''}
+      <a class="btn ${job.external ? 'secondary' : ''}" href="#/job/${job.id}/apply">Apply Next →</a>
+      ${me?.role === 'candidate' ? `<button class="btn ghost" data-save="${job.id}">${job.saved ? '♥ Saved' : '♡ Save job'}</button>` : ''}
+    </div>
+    ${job.external ? `<div class="notice">This job is from <strong>${esc(job.source_name)}</strong>.
+      “Apply Next” records your application here for tracking and shows your details;
+      final submission happens on the original site via Apply Link.</div>` : ''}
+  </article>`;
+  bindSaveButtons();
+}
+async function pageApply(id) {
+  if (!me) { location.hash = '#/signin?next=' + encodeURIComponent('#/job/' + id + '/apply'); return; }
+  if (me.role !== 'candidate') {
+    app.innerHTML = '<section class="card"><h1>Candidate account needed</h1><p>Employer accounts cannot apply for jobs. Register as a candidate to apply.</p></section>';
+    return;
+  }
+  const { job } = await api('/api/jobs/' + id);
+  const p = myProfile || (await api('/api/profile')).profile;
+  myProfile = p;
+  app.innerHTML = `<p><a href="#/job/${job.id}">← Back to job detail</a></p>
+  <section class="card">
+    <h1>Your details</h1>
+    <p class="muted">Applying for <strong>${esc(job.title)}</strong> at <strong>${esc(job.company)}</strong>
+    ${job.match_percent !== null && job.match_percent !== undefined ? `· <span class="match-badge">${job.match_percent}% matched</span>` : ''}</p>
+    <form id="applyForm">
+      <div class="form-row">
+        <div><label for="full_name">Full name</label><input id="full_name" name="full_name" value="${esc(p.full_name)}" required></div>
+        <div><label for="phone">Contact number</label><input id="phone" name="phone" value="${esc(p.phone)}" required></div>
+      </div>
+      <label for="email">Email</label><input id="email" value="${esc(me.email)}" disabled>
+      <label>Headline</label><input value="${esc(p.headline)}" disabled>
+      <label>Skills / keywords</label><textarea disabled>${esc(p.skills)}</textarea>
+      <label>Resume</label>
+      <p>${p.resume_file_id ? `📄 ${esc(p.resume_name || 'Resume uploaded')} — <a href="/api/files/${p.resume_file_id}" target="_blank" rel="noopener">view</a>`
+        : 'No resume uploaded yet. <a href="#/profile">Upload your resume</a> first for a stronger application.'}</p>
+      <label for="cover_note">Cover note (optional)</label>
+      <textarea id="cover_note" name="cover_note" placeholder="Why are you a good fit for this job?"></textarea>
+      <p class="small muted">By submitting, you agree to share your profile and resume with this employer
+      ${job.external ? 'for tracking here; you must also submit on the original site' : ''}.</p>
+      <button class="btn" type="submit">Submit application</button>
+      ${job.external && job.source_url ? `<a class="btn secondary" href="${esc(job.source_url)}" target="_blank" rel="noopener noreferrer">Apply Link — original site ↗</a>` : ''}
+    </form>
+    <div id="applyResult"></div>
+  </section>`;
+  document.getElementById('applyForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const r = await api(`/api/jobs/${job.id}/apply`, {
+        method: 'POST',
+        body: { full_name: fd.get('full_name'), phone: fd.get('phone'), cover_note: fd.get('cover_note') },
+      });
+      document.getElementById('applyResult').innerHTML =
+        `<div class="success-box"><strong>${r.already_applied ? 'Already applied.' : 'Application submitted ✓'}</strong>
+         <p>${esc(r.message || '')}</p>
+         <p><a href="#/dashboard">Go to my dashboard</a>${r.external && r.source_url ? ` · <a href="${esc(r.source_url)}" target="_blank" rel="noopener noreferrer">Finish on ${esc(r.source_name)} ↗</a>` : ''}</p></div>`;
+      toast('Application saved.');
+    } catch (err) { toast(err.message); }
+  });
+}
+
+// ---------------- auth pages ----------------
+function authShell(title, inner) {
+  app.innerHTML = `<section class="card auth-wrap"><h1>${title}</h1>${inner}
+    <p class="small muted">Your account and profile are saved on the server — sign in from any
+    device, any time, and your details will be here.</p></section>`;
+}
+function pageSignIn(params) {
+  authShell('Sign in', `<form id="authForm">
+    <label for="email">Email ID</label><input id="email" name="email" type="email" required autocomplete="email">
+    <label for="password">Password</label><input id="password" name="password" type="password" required autocomplete="current-password">
+    <p><button class="btn block" type="submit">Sign in</button></p>
+    <p class="small"><a href="#/forgot">Forgot password?</a> · New here? <a href="#/signup">Register / Sign up</a></p>
+  </form>`);
+  document.getElementById('authForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const r = await api('/api/auth/login', { method: 'POST', body: Object.fromEntries(fd) });
+      me = r.user; await loadMe(); toast('Welcome back!');
+      location.hash = params.get('next') || '#/dashboard';
+    } catch (err) { toast(err.message); }
+  });
+}
+function pageSignUp() {
+  authShell('Create your account', `<form id="authForm">
+    <label>I am a…</label>
+    <div class="tabs" role="radiogroup" aria-label="Account type">
+      <button type="button" class="tab active" data-role="candidate">Candidate (job seeker)</button>
+      <button type="button" class="tab" data-role="employer">Employer (hospital / company)</button>
+    </div>
+    <label for="name" id="nameLabel">Full name</label><input id="name" name="name" required autocomplete="name">
+    <label for="email">Email ID</label><input id="email" name="email" type="email" required autocomplete="email">
+    <label for="password">Password (minimum 8 characters)</label>
+    <input id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
+    <p><button class="btn block" type="submit">Sign up / Register</button></p>
+    <p class="small">Already have an account? <a href="#/signin">Sign in</a></p>
+  </form>`);
+  let role = 'candidate';
+  app.querySelectorAll('[data-role]').forEach(btn => btn.addEventListener('click', () => {
+    role = btn.dataset.role;
+    app.querySelectorAll('[data-role]').forEach(b => b.classList.toggle('active', b === btn));
+    document.getElementById('nameLabel').textContent = role === 'employer' ? 'Company / hospital name' : 'Full name';
+  }));
+  document.getElementById('authForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const r = await api('/api/auth/register', { method: 'POST', body: { ...Object.fromEntries(fd), role } });
+      me = r.user; await loadMe(); toast(r.message);
+      location.hash = role === 'employer' ? '#/employer' : '#/profile';
+    } catch (err) { toast(err.message); }
+  });
+}
+function pageForgot() {
+  authShell('Forgot password', `<form id="authForm">
+    <label for="email">Email ID</label><input id="email" name="email" type="email" required>
+    <p><button class="btn block" type="submit">Send reset link</button></p></form>`);
+  document.getElementById('authForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const r = await api('/api/auth/forgot', { method: 'POST', body: Object.fromEntries(fd) });
+    toast(r.message);
+  });
+}
+async function pageReset(params) {
+  authShell('Set a new password', `<form id="authForm">
+    <label for="password">New password (minimum 8 characters)</label>
+    <input id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
+    <p><button class="btn block" type="submit">Change password</button></p></form>`);
+  document.getElementById('authForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const r = await api('/api/auth/reset', { method: 'POST', body: { token: params.get('token'), password: fd.get('password') } });
+      toast(r.message); location.hash = '#/signin';
+    } catch (err) { toast(err.message); }
+  });
+}
+async function pageVerify(params) {
+  app.innerHTML = '<section class="card auth-wrap"><h1>Verifying your email…</h1></section>';
+  try {
+    const r = await api('/api/auth/verify', { method: 'POST', body: { token: params.get('token') } });
+    await loadMe();
+    app.innerHTML = `<section class="card auth-wrap"><h1>Email verified ✓</h1>
+      <p>${esc(r.message)}</p><p><a class="btn" href="#/dashboard">Go to dashboard</a></p></section>`;
+  } catch (err) {
+    app.innerHTML = `<section class="card auth-wrap"><h1>Verification failed</h1>
+      <div class="error-box">${esc(err.message)}</div><p><a href="#/signin">Sign in</a></p></section>`;
+  }
+}
+
+// ---------------- dashboard: 25% profile + 75% three columns ----------------
+async function pageDashboard() {
+  if (!me) { location.hash = '#/signin?next=' + encodeURIComponent('#/dashboard'); return; }
+  if (me.role === 'employer') return pageEmployer();
+  const [today, previous, mine, alerts] = await Promise.all([
+    fetchJobs({ bucket: 'today', sort: 'match' }),
+    fetchJobs({ bucket: 'previous', sort: 'match' }),
+    api('/api/my/applications'),
+    api('/api/alerts'),
+  ]);
+  const col = (title, inner) => `<section><h2>${title}</h2>${inner}</section>`;
+  const appliedHtml = mine.applications.length ? mine.applications.map(a => `
+    <article class="card">
+      <div class="job-top"><h3 style="margin:0"><a href="#/job/${a.job_id}">${esc(a.title)}</a></h3>
+      <span class="chip ${a.status === 'replied' || a.status === 'shortlisted' || a.status === 'hired' ? 'green' : a.status === 'rejected' ? 'gold' : ''}">${esc(a.status.replace('_', ' '))}</span></div>
+      <p class="job-meta">${esc(a.company)} · ${esc(a.location || '')} ${esc(a.country || '')}</p>
+      <p class="source-line">Applied ${fmtDate(a.created_at)} · Source: ${esc(a.source_name)} ·
+      <span class="deadline">Deadline: ${fmtDate(a.deadline_at)}</span>
+      ${a.unread ? ` · <strong>${a.unread} new message(s)</strong>` : ''}</p>
+      <p><a class="btn secondary small-btn" href="#/messages">Messages</a>
+      ${a.external && a.source_url ? `<a class="btn ghost small-btn" href="${esc(a.source_url)}" target="_blank" rel="noopener noreferrer">Original posting ↗</a>` : ''}</p>
+    </article>`).join('')
+    : '<section class="card"><p class="muted">No applications yet. Find a job and apply — it will appear here with its status.</p></section>';
+  app.innerHTML = `<h1>My dashboard</h1>
+    ${me.email_verified ? '' : '<div class="notice">Please verify your email using the link we sent you.</div>'}
+    <div class="layout">
+      <div>${profileSidebar(mine.counts)}
+        <section class="card"><h3>Job alerts</h3>
+          ${alerts.alerts.length ? alerts.alerts.map(a => `<p class="small">${esc(a.keyword || 'All jobs')} · ${esc(a.region || 'All regions')} ${esc(a.country || '')}
+            <button class="btn ghost small-btn" data-del-alert="${a.id}">Delete</button></p>`).join('') : '<p class="muted small">No alerts yet.</p>'}
+          <form id="alertForm">
+            <label for="alertKeyword">Keyword</label><input id="alertKeyword" name="keyword" placeholder="ventilator, field service…">
+            <label for="alertRegion">Region</label>
+            <select id="alertRegion" name="region"><option value="">All regions</option><option>India</option><option>Gulf</option><option>Worldwide</option></select>
+            <p><button class="btn secondary small-btn" type="submit">Create alert</button></p>
+          </form>
+        </section>
+      </div>
+      <div class="columns3">
+        ${col(`Today's jobs (${today.jobs.length})`, today.jobs.length ? today.jobs.map(jobCard).join('') : '<section class="card"><p class="muted">No new jobs posted today yet. The scan runs twice a day when configured.</p></section>')}
+        ${col(`Previous jobs (${previous.jobs.length})`, previous.jobs.length ? previous.jobs.map(jobCard).join('') : '<section class="card"><p class="muted">No previous jobs.</p></section>')}
+        ${col(`Applied jobs (${mine.counts.total})`, `<section class="card"><div class="stat-row">
+            <div><b>${mine.counts.total}</b><span>Applied</span></div>
+            <div><b>${mine.counts.pending}</b><span>Pending</span></div>
+            <div><b>${mine.counts.in_process}</b><span>In process</span></div>
+            <div><b>${mine.counts.replied}</b><span>Replied</span></div>
+          </div></section>` + appliedHtml)}
+      </div>
+    </div>`;
+  bindSaveButtons();
+  document.getElementById('alertForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await api('/api/alerts', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+    toast('Job alert created.'); pageDashboard();
+  });
+  app.querySelectorAll('[data-del-alert]').forEach(btn => btn.addEventListener('click', async () => {
+    await api('/api/alerts/' + btn.dataset.delAlert, { method: 'DELETE' }); pageDashboard();
+  }));
+}
+
+// ---------------- candidate profile + ATS ----------------
+async function pageProfile() {
+  if (!me) { location.hash = '#/signin?next=' + encodeURIComponent('#/profile'); return; }
+  if (me.role !== 'candidate') { location.hash = '#/employer'; return; }
+  const { profile: p, ats } = await api('/api/profile');
+  myProfile = p;
+  const field = (name, label, value, attrs = '') =>
+    `<div><label for="${name}">${label}</label><input id="${name}" name="${name}" value="${esc(value)}" ${attrs}></div>`;
+  const area = (name, label, value, hint = '') =>
+    `<label for="${name}">${label}</label><textarea id="${name}" name="${name}" placeholder="${esc(hint)}">${esc(value)}</textarea>`;
+  app.innerHTML = `<h1>My profile</h1>
+  <div class="layout"><div>${profileSidebar()}</div>
+  <div>
+    <section class="card">
+      <h2>Photo & resume</h2>
+      <div class="form-row">
+        <div>
+          <label for="photoInput">Profile photo</label>
+          <input id="photoInput" type="file" accept="image/png,image/jpeg,image/webp">
+          <p class="small muted">PNG/JPG/WebP, max 2 MB.</p>
+        </div>
+        <div>
+          <label for="resumeInput">Resume (PDF, DOCX, TXT or photo)</label>
+          <input id="resumeInput" type="file" accept=".pdf,.docx,.txt,image/png,image/jpeg,image/webp">
+          <p class="small muted">${p.resume_file_id ? `Current: 📄 ${esc(p.resume_name)}` : 'Max 5 MB. Details are filled automatically for you to review.'}</p>
+        </div>
+      </div>
+      <div id="uploadResult"></div>
+    </section>
+    <form id="profileForm" class="card">
+      <h2>Professional details</h2>
+      <div class="form-row">
+        ${field('full_name', 'Full name', p.full_name, 'required')}
+        ${field('headline', 'Headline', p.headline, 'placeholder="Biomedical Engineer — Field Service"')}
+        ${field('phone', 'Contact number', p.phone)}
+        ${field('location', 'Location', p.location, 'placeholder="Chennai, India"')}
+      </div>
+      ${area('about', 'About / professional summary', p.about, '3-4 lines about your experience and strengths')}
+      ${area('education', 'Education', p.education, 'BE Biomedical Engineering, College name, 2022')}
+      ${area('experience', 'Work experience', p.experience, 'Job title, company, dates, achievements with numbers')}
+      ${area('internships', 'Internships & training', p.internships, 'Hospital/company internships and training')}
+      ${area('skills', 'Skills (comma separated)', p.skills, 'ventilator, patient monitor, calibration…')}
+      ${area('keywords', 'Job keywords (comma separated)', p.keywords, 'field service, clinical engineering, gulf…')}
+      <label><input type="checkbox" name="profile_public" style="width:auto" ${p.profile_public ? 'checked' : ''}>
+        Make my profile public (anyone can view, without contact details)</label>
+      <label><input type="checkbox" name="share_with_employers" style="width:auto" ${p.share_with_employers ? 'checked' : ''}>
+        Allow employers I apply to to view my full profile and resume</label>
+      <p><button class="btn" type="submit">Save profile</button></p>
+      <p class="small muted">Saved on the server — your profile stays here when you sign in again, from any device.</p>
+    </form>
+    <section class="card" id="atsCard">
+      <h2>Increase your resume ATS score</h2>
+      <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+        <div><div class="ats-score">${ats.score}<span style="font-size:20px;color:var(--muted)">/100</span></div>
+        <div class="small muted">Estimated score (our checklist)</div></div>
+        <div style="flex:1;min-width:220px"><div class="progress"><div style="width:${ats.score}%"></div></div>
+        <p class="small muted">Aim for 90+. Every employer's ATS is different, so this is an estimate, not a guarantee.</p></div>
+      </div>
+      <ul class="checklist">
+        ${ats.items.map(i => `<li><span class="${i.ok ? 'ok' : 'no'}">${i.ok ? '✓' : '✗'}</span>
+          <span><strong>${esc(i.label)}</strong> (${i.points}/${i.max})${i.ok ? '' : `<br><span class="muted small">${esc(i.tip)}</span>`}</span></li>`).join('')}
+      </ul>
+      <p><button class="btn" id="atsGenerate">Generate ATS-friendly resume</button>
+         <a class="btn secondary" href="/api/profile/ats-resume">Download ATS resume</a></p>
+      <div id="atsPreview"></div>
+    </section>
+  </div></div>`;
+
+  document.getElementById('photoInput').addEventListener('change', async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    try {
+      await api('/api/profile/photo', { method: 'POST', body: {
+        filename: file.name, mime: file.type, dataBase64: await fileToBase64(file) } });
+      toast('Photo saved.'); await loadMe(); pageProfile();
+    } catch (err) { toast(err.message); }
+  });
+  document.getElementById('resumeInput').addEventListener('change', async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const box = document.getElementById('uploadResult');
+    box.innerHTML = '<p class="muted">Reading your resume…</p>';
+    try {
+      const r = await api('/api/profile/resume', { method: 'POST', body: {
+        filename: file.name, mime: file.type || 'text/plain', dataBase64: await fileToBase64(file) } });
+      if (r.fields) {
+        const form = document.getElementById('profileForm');
+        for (const [k, v] of Object.entries(r.fields)) {
+          if (v && form.elements[k] && !form.elements[k].value) form.elements[k].value = v;
+          else if (v && form.elements[k] && (k === 'skills' || k === 'keywords')) form.elements[k].value = v;
+        }
+      }
+      box.innerHTML = `<div class="${r.extracted ? 'success-box' : 'notice'}">${esc(r.message)}</div>`;
+    } catch (err) { box.innerHTML = `<div class="error-box">${esc(err.message)}</div>`; }
+  });
+  document.getElementById('profileForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const body = Object.fromEntries(fd);
+    body.profile_public = !!fd.get('profile_public');
+    body.share_with_employers = !!fd.get('share_with_employers');
+    try {
+      const r = await api('/api/profile', { method: 'PUT', body });
+      myProfile = r.profile; renderTopActions(); toast('Profile saved.');
+      pageProfile();
+    } catch (err) { toast(err.message); }
+  });
+  document.getElementById('atsGenerate').addEventListener('click', async () => {
+    const text = await (await fetch('/api/profile/ats-resume')).text();
+    document.getElementById('atsPreview').innerHTML =
+      `<h3>Your ATS-friendly resume (from your real details only)</h3><pre class="resume">${esc(text)}</pre>
+       <p class="small muted">Review it, then download and use it for applications. Nothing was invented — add missing details in your profile above to raise the score.</p>`;
+  });
+}
+
+// ---------------- employer pages ----------------
+async function pageEmployer() {
+  if (!me) { location.hash = '#/signin?next=' + encodeURIComponent('#/employer'); return; }
+  if (me.role !== 'employer') { location.hash = '#/dashboard'; return; }
+  const [{ company }, mine, apps] = await Promise.all([
+    api('/api/company'), api('/api/my/jobs'), api('/api/employer/applications')]);
+  myCompany = company;
+  app.innerHTML = `<h1>Employer dashboard</h1>
+  <div class="layout"><div>${profileSidebar()}</div><div>
+    <form id="companyForm" class="card"><h2>Company / hospital profile</h2>
+      <div class="form-row">
+        <div><label for="cname">Name</label><input id="cname" name="name" value="${esc(company.name)}" required></div>
+        <div><label for="cindustry">Industry</label><input id="cindustry" name="industry" value="${esc(company.industry)}" placeholder="Hospital / Medical devices / Clinic"></div>
+        <div><label for="clocation">Location</label><input id="clocation" name="location" value="${esc(company.location)}"></div>
+        <div><label for="ccountry">Country</label><input id="ccountry" name="country" value="${esc(company.country)}"></div>
+      </div>
+      <label for="cwebsite">Website</label><input id="cwebsite" name="website" value="${esc(company.website)}">
+      <label for="cabout">About</label><textarea id="cabout" name="about">${esc(company.about)}</textarea>
+      <p><button class="btn" type="submit">Save company profile</button>
+         <a class="btn secondary" href="#/post-job">Post a job</a></p>
+    </form>
+    <section class="card"><h2>My job postings (${mine.jobs.length})</h2>
+      ${mine.jobs.length ? `<table><thead><tr><th>Job</th><th>Posted</th><th>Deadline</th><th>Applicants</th><th>Status</th><th></th></tr></thead>
+        <tbody>${mine.jobs.map(j => `<tr>
+          <td><a href="#/job/${j.id}">${esc(j.title)}</a><br><span class="muted small">${esc(j.location)}, ${esc(j.country)}</span></td>
+          <td>${fmtDate(j.posted_at)}</td><td>${fmtDate(j.deadline_at)}</td>
+          <td><strong>${j.applicants}</strong></td><td>${esc(j.status)}</td>
+          <td>${j.status === 'open' ? `<button class="btn danger small-btn" data-close-job="${j.id}">Close</button>` : ''}</td>
+        </tr>`).join('')}</tbody></table>`
+      : '<p class="muted">No jobs posted yet.</p>'}
+    </section>
+    <section class="card"><h2>Applicants (${apps.applications.length})</h2>
+      ${apps.applications.length ? apps.applications.map(a => `
+        <article class="card" style="box-shadow:none">
+          <div class="job-top">
+            <div style="display:flex;gap:12px;align-items:center">${avatarHtml(a.photo_file_id, a.full_name, a.candidate_email)}
+              <div><strong><a href="#/candidate/${a.candidate_id}">${esc(a.full_name || a.candidate_email)}</a></strong>
+              <div class="muted small">${esc(a.headline || '')} · ${esc(a.candidate_location || '')}</div>
+              <div class="small">Applied for <strong>${esc(a.title)}</strong> on ${fmtDate(a.created_at)}</div></div>
+            </div>
+            <span class="chip">${esc(a.status.replace('_', ' '))}</span>
+          </div>
+          ${a.skills ? `<p>${a.skills.split(',').slice(0, 8).map(s => `<span class="chip">${esc(s.trim())}</span>`).join('')}</p>` : ''}
+          ${a.cover_note ? `<p class="small">“${esc(a.cover_note)}”</p>` : ''}
+          <div class="filters">
+            <select data-status-for="${a.id}" aria-label="Application status">
+              ${['pending', 'in_process', 'replied', 'shortlisted', 'rejected', 'hired']
+                .map(s => `<option value="${s}" ${a.status === s ? 'selected' : ''}>${s.replace('_', ' ')}</option>`).join('')}
+            </select>
+            <input data-msg-for="${a.id}" placeholder="Message this candidate…" aria-label="Message">
+            <button class="btn small-btn" data-send-msg="${a.id}">Send message</button>
+          </div>
+        </article>`).join('')
+      : '<p class="muted">No applicants yet. When candidates apply to your jobs, their profiles appear here.</p>'}
+    </section>
+  </div></div>`;
+  document.getElementById('companyForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await api('/api/company', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) });
+    myCompany = r.company; renderTopActions(); toast('Company profile saved.');
+  });
+  app.querySelectorAll('[data-close-job]').forEach(btn => btn.addEventListener('click', async () => {
+    await api('/api/jobs/' + btn.dataset.closeJob, { method: 'DELETE' }); toast('Job closed.'); pageEmployer();
+  }));
+  app.querySelectorAll('[data-status-for]').forEach(sel => sel.addEventListener('change', async () => {
+    await api(`/api/applications/${sel.dataset.statusFor}/status`, { method: 'PUT', body: { status: sel.value } });
+    toast('Status updated. The candidate can see it on their dashboard.');
+  }));
+  app.querySelectorAll('[data-send-msg]').forEach(btn => btn.addEventListener('click', async () => {
+    const input = app.querySelector(`[data-msg-for="${btn.dataset.sendMsg}"]`);
+    if (!input.value.trim()) return toast('Write a message first.');
+    await api('/api/messages', { method: 'POST', body: { application_id: btn.dataset.sendMsg, body: input.value } });
+    input.value = ''; toast('Message sent.');
+  }));
+}
+async function pagePostJob() {
+  if (!me) { location.hash = '#/signin?next=' + encodeURIComponent('#/post-job'); return; }
+  if (me.role !== 'employer') {
+    app.innerHTML = '<section class="card"><h1>Employer account needed</h1><p>Register as an employer (hospital/company/clinic) to post jobs.</p></section>';
+    return;
+  }
+  app.innerHTML = `<section class="card" style="max-width:760px;margin:auto"><h1>Post a job</h1>
+  <form id="jobForm">
+    <label for="title">Job title *</label><input id="title" name="title" required placeholder="Biomedical Engineer">
+    <div class="form-row">
+      <div><label for="location">Location (city)</label><input id="location" name="location" placeholder="Dubai"></div>
+      <div><label for="country">Country</label><input id="country" name="country" placeholder="United Arab Emirates" value="${esc(myCompany?.country || '')}"></div>
+      <div><label for="category">Category</label><select id="category" name="category">${CATEGORIES.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>
+      <div><label for="job_type">Job type</label><select id="job_type" name="job_type"><option>Full-time</option><option>Part-time</option><option>Contract</option><option>Internship</option></select></div>
+      <div><label for="salary">Salary</label><input id="salary" name="salary" placeholder="AED 6,000–9,000/month"></div>
+      <div><label for="deadline_at">Application deadline</label><input id="deadline_at" name="deadline_at" type="date"></div>
+    </div>
+    <label for="qualification">Qualification</label><input id="qualification" name="qualification" placeholder="BE Biomedical Engineering, 2+ years experience">
+    <label for="keywords">Keywords (comma separated)</label><input id="keywords" name="keywords" placeholder="ventilator, patient monitor, calibration">
+    <label for="description">Job description</label><textarea id="description" name="description" style="min-height:150px"></textarea>
+    <p><button class="btn" type="submit">Publish job</button></p>
+  </form></section>`;
+  document.getElementById('jobForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api('/api/jobs', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+      toast('Job published.'); location.hash = '#/job/' + r.job.id;
+    } catch (err) { toast(err.message); }
+  });
+}
+async function pageCandidate(id) {
+  try {
+    const { profile: p } = await api('/api/candidates/' + id);
+    app.innerHTML = `<div class="layout"><div>
+      <section class="card profile-card"><div class="profile-cover"></div>
+        <div class="profile-photo">${p.photo_file_id ? `<img src="/api/files/${p.photo_file_id}" alt="">` : esc(initials(p.full_name, p.email))}</div>
+        <h2>${esc(p.full_name || 'Candidate')}</h2><p class="headline">${esc(p.headline || '')}</p>
+        <p class="small muted">${esc(p.location || '')}${p.email ? `<br>${esc(p.email)}` : ''}${p.phone ? `<br>${esc(p.phone)}` : ''}</p>
+        ${p.resume_file_id ? `<p><a class="btn secondary small-btn" href="/api/files/${p.resume_file_id}" target="_blank" rel="noopener">View resume</a></p>` : ''}
+      </section></div>
+      <div>
+        ${p.about ? `<section class="card"><h2>About</h2><p style="white-space:pre-wrap">${esc(p.about)}</p></section>` : ''}
+        ${p.experience ? `<section class="card"><h2>Experience</h2><p style="white-space:pre-wrap">${esc(p.experience)}</p></section>` : ''}
+        ${p.internships ? `<section class="card"><h2>Internships & training</h2><p style="white-space:pre-wrap">${esc(p.internships)}</p></section>` : ''}
+        ${p.education ? `<section class="card"><h2>Education</h2><p style="white-space:pre-wrap">${esc(p.education)}</p></section>` : ''}
+        ${p.skills ? `<section class="card"><h2>Skills</h2><p>${p.skills.split(',').map(s => `<span class="chip">${esc(s.trim())}</span>`).join('')}</p></section>` : ''}
+      </div></div>`;
+  } catch (err) {
+    app.innerHTML = `<section class="card"><h1>Profile unavailable</h1><p>${esc(err.message)}</p></section>`;
+  }
+}
+async function pageCompanies() {
+  const { companies } = await api('/api/companies');
+  app.innerHTML = `<h1>Companies & hospitals</h1>
+    ${companies.length ? `<div class="grid2">${companies.map(c => `
+      <article class="card"><h3><a href="#/company/${c.user_id}">${esc(c.name)}</a></h3>
+      <p class="muted">${esc(c.industry || '')} · ${esc(c.location || '')} ${esc(c.country || '')}</p>
+      <p><span class="chip green">${c.open_jobs} open job(s)</span></p>
+      <p class="small">${esc((c.about || '').slice(0, 220))}</p></article>`).join('')}</div>`
+    : '<section class="card"><p class="muted">No employer profiles yet. Hospitals and companies can register and post jobs.</p></section>'}`;
+}
+async function pageCompany(id) {
+  const { company: c, jobs } = await api('/api/companies/' + id);
+  app.innerHTML = `<section class="card detail-hero"><h1>${esc(c.name)}</h1>
+    <p class="muted">${esc(c.industry || '')} · ${esc(c.location || '')} ${esc(c.country || '')}
+    ${c.website ? `· <a href="${esc(c.website)}" target="_blank" rel="noopener noreferrer">${esc(c.website)}</a>` : ''}</p>
+    <p style="white-space:pre-wrap">${esc(c.about || '')}</p></section>
+    <h2>Open jobs at ${esc(c.name)}</h2>
+    ${jobs.length ? jobs.map(jobCard).join('') : '<section class="card"><p class="muted">No open jobs right now.</p></section>'}`;
+  bindSaveButtons();
+}
+async function pageMessages() {
+  if (!me) { location.hash = '#/signin?next=' + encodeURIComponent('#/messages'); return; }
+  const { messages } = await api('/api/messages');
+  app.innerHTML = `<h1>Messages</h1>
+    ${messages.length ? messages.map(m => `<div class="msg ${m.direction}">
+      <p style="margin:0">${esc(m.body)}</p>
+      <p class="small muted" style="margin:4px 0 0">${m.direction === 'me' ? 'You' : 'Them'} ·
+      ${new Date(m.created_at).toLocaleString()} ${m.job_title ? `· ${esc(m.job_title)} at ${esc(m.company || '')}` : ''}</p>
+    </div>`).join('')
+    : '<section class="card"><p class="muted">No messages yet. Employer replies to your applications will appear here.</p></section>'}
+    <p class="small muted">Reply from your ${me.role === 'employer' ? '<a href="#/employer">applicants list</a>' : '<a href="#/dashboard">dashboard</a>'}.</p>`;
+}
+function pageStatic(kind) {
+  if (kind === 'privacy') {
+    app.innerHTML = `<section class="card"><h1>Privacy policy (placeholder)</h1>
+    <div class="notice">This is a placeholder. The site owner must review and replace it with a real
+    privacy policy before launch, covering what data is collected, why, retention, and user rights
+    under applicable law (e.g. India DPDP Act, GDPR where relevant).</div>
+    <p>Accounts, profiles, resumes and applications are stored in the server database so your
+    profile remains available when you sign in again. Employers you apply to can view your
+    profile and resume if you allow sharing. Passwords are stored only as secure hashes.</p></section>`;
+  } else {
+    app.innerHTML = `<section class="card"><h1>Terms of use (placeholder)</h1>
+    <div class="notice">This is a placeholder. The site owner must review and replace it with real
+    terms before launch.</div>
+    <p>Job listings from external sources belong to their original posters; always verify details
+    on the original posting. Sample listings are labelled SAMPLE. Do not post false jobs or
+    false profiles.</p></section>`;
+  }
+}
+
+// ---------------- router ----------------
+async function route() {
+  document.title = 'Biomedical Job Portal — Biomedical Engineering Jobs in India, Gulf & Worldwide';
+  const hash = location.hash || '#/';
+  const [pathPart, queryPart] = hash.slice(1).split('?');
+  const params = new URLSearchParams(queryPart || '');
+  const seg = pathPart.split('/').filter(Boolean);
+  app.innerHTML = '<p class="loading">Loading…</p>';
+  try {
+    if (seg.length === 0) return await pageHome();
+    if (seg[0] === 'jobs') return await pageJobs(params);
+    if (seg[0] === 'job' && seg[1] && seg[2] === 'apply') return await pageApply(seg[1]);
+    if (seg[0] === 'job' && seg[1]) return await pageJobDetail(seg[1]);
+    if (seg[0] === 'signin') return pageSignIn(params);
+    if (seg[0] === 'signup') return pageSignUp();
+    if (seg[0] === 'forgot') return pageForgot();
+    if (seg[0] === 'reset') return await pageReset(params);
+    if (seg[0] === 'verify') return await pageVerify(params);
+    if (seg[0] === 'dashboard') return await pageDashboard();
+    if (seg[0] === 'profile') return await pageProfile();
+    if (seg[0] === 'employer') return await pageEmployer();
+    if (seg[0] === 'post-job') return await pagePostJob();
+    if (seg[0] === 'candidate' && seg[1]) return await pageCandidate(seg[1]);
+    if (seg[0] === 'companies') return await pageCompanies();
+    if (seg[0] === 'company' && seg[1]) return await pageCompany(seg[1]);
+    if (seg[0] === 'messages') return await pageMessages();
+    if (seg[0] === 'privacy' || seg[0] === 'terms') return pageStatic(seg[0]);
+    app.innerHTML = '<section class="card"><h1>Page not found</h1><p><a href="#/">Go home</a></p></section>';
+  } catch (err) {
+    app.innerHTML = `<section class="card"><h1>Something went wrong</h1>
+      <div class="error-box">${esc(err.message)}</div><p><a href="#/">Go home</a></p></section>`;
+  }
+}
+window.addEventListener('hashchange', route);
+loadMe().then(route);
