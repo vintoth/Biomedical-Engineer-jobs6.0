@@ -1,0 +1,25 @@
+# Render blueprint (https://render.com). Create a free account, connect this
+# repo, and Render reads this file. Set the secret env vars in the dashboard.
+# NOTE: free web services sleep when idle and have NO permanent disk, so you
+# MUST set DATABASE_URL to a free Postgres (Supabase/Neon) or accounts will
+# be lost on restart. See README.md.
+services:
+  - type: web
+    name: biomedical-job-portal
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: CRON_SECRET
+        generateValue: true
+      - key: RESEND_API_KEY
+        sync: false
+      - key: JOB_FEED_URLS
+        sync: false
