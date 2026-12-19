@@ -1,0 +1,804 @@
+// Biomedical Job Portal — backend server (zero framework, Node.js >= 22.5).
+// Permanent server accounts: users/profiles/jobs/applications/messages live
+// in Postgres (DATABASE_URL, e.g. Supabase) in production, or a local
+// SQLite file for development. See README.md for setup.
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { openDb, one } from './lib/db.mjs';
+import { extractResumeText, parseResumeFields } from './lib/extract.mjs';
+import { matchPercent, atsScore, buildAtsResume } from './lib/match.mjs';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+// --- tiny .env loader (no dependency) ---
+try {
+  for (const line of fs.readFileSync(path.join(ROOT, '.env'), 'utf8').split('\n')) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/i);
+    if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  }
+} catch { /* no .env file: fine for local dev */ }
+
+const PORT = Number(process.env.PORT || 3000);
+const APP_URL = (process.env.APP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+const IS_PROD = process.env.NODE_ENV === 'production';
+const db = await openDb();
+const now = () => Date.now();
+const uid = () => crypto.randomUUID();
+const GULF = ['United Arab Emirates', 'UAE', 'Saudi Arabia', 'Qatar', 'Kuwait', 'Oman', 'Bahrain'];
+export function regionForCountry(country = '') {
+  if (/india/i.test(country)) return 'India';
+  if (GULF.some(g => g.toLowerCase() === String(country).trim().toLowerCase())) return 'Gulf';
+  return 'Worldwide';
+}
+
+// ---------------- auth helpers ----------------
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${hash}`;
+}
+function verifyPassword(password, stored) {
+  const [, salt, hash] = String(stored || '').split(':');
+  if (!salt || !hash) return false;
+  const candidate = crypto.scryptSync(password, salt, 64);
+  return crypto.timingSafeEqual(candidate, Buffer.from(hash, 'hex'));
+}
+const token = () => crypto.randomBytes(32).toString('hex');
+
+async function sendEmail(to, subject, text) {
+  const key = process.env.RESEND_API_KEY;
+  if (!key) {
+    console.log(`[email not configured] To: ${to}\nSubject: ${subject}\n${text}\n`);
+    return { delivered: false, dev: true };
+  }
+  const r = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: process.env.EMAIL_FROM || 'Biomedical Job Portal <onboarding@resend.dev>', to, subject, text }),
+  });
+  if (!r.ok) throw new Error(`Email provider error ${r.status}`);
+  return { delivered: true };
+}
+
+async function makeAuthToken(userId, purpose, ttlMs) {
+  const t = token();
+  await db.run('INSERT INTO auth_tokens (token,user_id,purpose,expires_at) VALUES (?,?,?,?)',
+    [t, userId, purpose, now() + ttlMs]);
+  return t;
+}
+
+// ---------------- http helpers ----------------
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+const fail = (res, status, message) => sendJson(res, status, { error: message });
+
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > 9 * 1024 * 1024) throw Object.assign(new Error('Request too large'), { status: 413 });
+    chunks.push(c);
+  }
+  if (!chunks.length) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw Object.assign(new Error('Invalid JSON body'), { status: 400 }); }
+}
+function cookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+async function currentUser(req) {
+  const t = cookies(req).session;
+  if (!t) return null;
+  const row = await one(db,
+    `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token = ? AND s.expires_at > ?`, [t, now()]);
+  return row || null;
+}
+function setSession(res, t) {
+  res.setHeader('Set-Cookie',
+    `session=${t}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 24 * 3600}${IS_PROD ? '; Secure' : ''}`);
+}
+const publicUser = (u) => u && ({ id: u.id, email: u.email, role: u.role, email_verified: !!u.email_verified });
+
+// simple in-memory rate limit for auth endpoints
+const attempts = new Map();
+function rateLimited(key, max = 20, windowMs = 15 * 60 * 1000) {
+  const t = now();
+  const list = (attempts.get(key) || []).filter(x => t - x < windowMs);
+  list.push(t);
+  attempts.set(key, list);
+  return list.length > max;
+}
+const clean = (v, max = 5000) => String(v ?? '').trim().slice(0, max);
+const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+
+// ---------------- seed sample jobs (clearly labelled) ----------------
+async function seedSampleJobs() {
+  if (process.env.SEED_SAMPLE_JOBS === 'false') return;
+  const existing = await one(db, 'SELECT COUNT(*) AS c FROM jobs');
+  if (Number(existing.c) > 0) return;
+  const day = 24 * 3600 * 1000;
+  const samples = [
+    ['Biomedical Engineer', 'Sample Hospital (SAMPLE)', 'Chennai', 'India', 'Biomedical Engineer', 'Full-time', '₹4–7 LPA (sample)', 'BE/BTech Biomedical Engineering', 'SAMPLE listing to show how the portal works. Maintain patient monitors, ventilators and infusion pumps; preventive maintenance and calibration.', 'patient monitor, ventilator, infusion pump, calibration, preventive maintenance', 0],
+    ['Field Service Engineer — Medical Equipment', 'Sample MedTech (SAMPLE)', 'Dubai', 'United Arab Emirates', 'Field Service', 'Full-time', 'AED 6,000–9,000/month (sample)', 'Diploma/BE Biomedical or Electronics; UAE driving licence preferred', 'SAMPLE listing. Install and service ICU equipment across hospitals in the UAE.', 'field service, installation, icu, ventilator, troubleshooting', 0],
+    ['Clinical Engineer', 'Sample Health System (SAMPLE)', 'Riyadh', 'Saudi Arabia', 'Clinical Support', 'Full-time', 'SAR 8,000–12,000/month (sample)', 'BSc Biomedical Engineering; SCFHS registration preferred', 'SAMPLE listing. Clinical engineering support, equipment evaluation and safety testing.', 'clinical engineering, hospital, calibration, scfhs', 2],
+    ['Medical Equipment Technician', 'Sample Clinic Group (SAMPLE)', 'Bengaluru', 'India', 'Medical Equipment', 'Contract', '₹25,000–35,000/month (sample)', 'Diploma in Medical Electronics', 'SAMPLE listing. Repair and maintain ECG, defibrillators and syringe pumps.', 'ecg, defibrillator, syringe pump, troubleshooting', 3],
+    ['Biomedical QA Engineer', 'Sample Devices Ltd (SAMPLE)', 'Singapore', 'Singapore', 'Manufacturing & QA', 'Full-time', 'SGD 4,500–6,500/month (sample)', 'Degree in Biomedical Engineering; ISO 13485 knowledge', 'SAMPLE listing. Quality assurance for medical device manufacturing.', 'iso 13485, quality assurance, regulatory, fda', 5],
+  ];
+  for (const [title, company, location, country, category, jobType, salary, qualification, description, keywords, daysAgo] of samples) {
+    const posted = now() - daysAgo * day;
+    await db.run(
+      `INSERT INTO jobs (id,employer_id,title,company,location,country,region,category,job_type,salary,qualification,description,keywords,source_name,source_url,external,is_sample,status,posted_at,deadline_at,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [uid(), null, title, company, location, country, regionForCountry(country), category, jobType,
+       salary, qualification, description, keywords, 'Sample data', '', 0, 1, 'open',
+       posted, posted + 30 * day, now(), now()]);
+  }
+  console.log('Seeded SAMPLE jobs (labelled as sample in the UI).');
+}
+await seedSampleJobs();
+
+// ---------------- domain helpers ----------------
+async function getProfile(userId) {
+  return one(db, 'SELECT * FROM profiles WHERE user_id = ?', [userId]);
+}
+async function ensureProfile(userId, name = '') {
+  let p = await getProfile(userId);
+  if (!p) {
+    await db.run('INSERT INTO profiles (user_id,full_name,updated_at) VALUES (?,?,?)', [userId, name, now()]);
+    p = await getProfile(userId);
+  }
+  return p;
+}
+async function ensureCompany(userId, name = '') {
+  let c = await one(db, 'SELECT * FROM companies WHERE user_id = ?', [userId]);
+  if (!c) {
+    await db.run('INSERT INTO companies (user_id,name,updated_at) VALUES (?,?,?)', [userId, name, now()]);
+    c = await one(db, 'SELECT * FROM companies WHERE user_id = ?', [userId]);
+  }
+  return c;
+}
+function jobView(job, profile, extra = {}) {
+  const m = profile ? matchPercent(profile, job) : null;
+  return {
+    ...job,
+    external: !!job.external, is_sample: !!job.is_sample,
+    match_percent: m ? m.percent : null,
+    matched_skills: m ? m.matched : [],
+    missing_skills: m ? m.missing : [],
+    ...extra,
+  };
+}
+async function saveFile(ownerId, kind, filename, mime, buffer) {
+  const id = uid();
+  await db.run('INSERT INTO files (id,owner_id,kind,filename,mime,size,data_base64,created_at) VALUES (?,?,?,?,?,?,?,?)',
+    [id, ownerId, kind, filename, mime, buffer.length, buffer.toString('base64'), now()]);
+  return id;
+}
+const IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp'];
+const RESUME_MIMES = ['application/pdf', 'text/plain',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'image/png', 'image/jpeg', 'image/webp'];
+function decodeUpload(body, allowedMimes, maxBytes) {
+  const filename = clean(body.filename, 200) || 'upload';
+  const mime = clean(body.mime, 100);
+  if (!allowedMimes.includes(mime)) throw Object.assign(new Error(`File type not allowed: ${mime || 'unknown'}`), { status: 400 });
+  const buffer = Buffer.from(String(body.dataBase64 || ''), 'base64');
+  if (!buffer.length) throw Object.assign(new Error('Empty file'), { status: 400 });
+  if (buffer.length > maxBytes) throw Object.assign(new Error(`File too large (max ${Math.round(maxBytes / 1024 / 1024)} MB)`), { status: 413 });
+  return { filename, mime, buffer };
+}
+
+// ---------------- job scan / import ----------------
+function parseRss(xml, sourceName) {
+  const items = [];
+  for (const block of xml.match(/<item[\s>][\s\S]*?<\/item>/gi) || []) {
+    const get = (tag) => {
+      const m = block.match(new RegExp(`<${tag}[^>]*>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</${tag}>`, 'i'));
+      return m ? m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+    };
+    const title = get('title');
+    if (!title) continue;
+    items.push({
+      title, company: get('company') || sourceName, location: get('location'),
+      country: get('country'), category: get('category') || 'Biomedical Engineer',
+      description: get('description').slice(0, 4000), source_url: get('link'),
+      posted_at: Date.parse(get('pubDate')) || now(),
+    });
+  }
+  return items;
+}
+async function importJobs(list, sourceName) {
+  let added = 0;
+  for (const j of list) {
+    const title = clean(j.title, 300);
+    const company = clean(j.company, 200) || sourceName;
+    if (!title) continue;
+    const sourceUrl = clean(j.source_url || j.url || '', 1000);
+    const dupe = sourceUrl
+      ? await one(db, 'SELECT id FROM jobs WHERE source_url = ?', [sourceUrl])
+      : await one(db, 'SELECT id FROM jobs WHERE title = ? AND company = ?', [title, company]);
+    if (dupe) continue;
+    const country = clean(j.country, 100);
+    const posted = Number(j.posted_at) || Date.parse(j.posted_at) || now();
+    await db.run(
+      `INSERT INTO jobs (id,employer_id,title,company,location,country,region,category,job_type,salary,qualification,description,keywords,source_name,source_url,external,is_sample,status,posted_at,deadline_at,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [uid(), null, title, company, clean(j.location, 200), country,
+       clean(j.region, 50) || regionForCountry(country), clean(j.category, 100) || 'Biomedical Engineer',
+       clean(j.job_type, 50) || 'Full-time', clean(j.salary, 200), clean(j.qualification, 1000),
+       clean(j.description, 6000), clean(j.keywords, 1000), clean(j.source_name, 200) || sourceName,
+       sourceUrl, sourceUrl ? 1 : 0, 0, 'open', posted,
+       j.deadline_at ? (Number(j.deadline_at) || Date.parse(j.deadline_at) || null) : null, now(), now()]);
+    added++;
+  }
+  return added;
+}
+async function runScan() {
+  const runId = uid();
+  const urls = String(process.env.JOB_FEED_URLS || '').split(',').map(s => s.trim()).filter(Boolean);
+  await db.run('INSERT INTO scan_runs (id,started_at,sources) VALUES (?,?,?)', [runId, now(), urls.join(', ')]);
+  let found = 0, added = 0;
+  const notes = [];
+  if (!urls.length) notes.push('No JOB_FEED_URLS configured. Add feeds you are allowed to read (hospital/company career feeds, partner job APIs). We do not scrape sites against their terms.');
+  for (const url of urls) {
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': 'BiomedicalJobPortal/1.0 (+job feed reader)' }, signal: AbortSignal.timeout(20000) });
+      if (!r.ok) { notes.push(`${url}: HTTP ${r.status}`); continue; }
+      const text = await r.text();
+      let list;
+      if (text.trim().startsWith('{') || text.trim().startsWith('[')) {
+        const data = JSON.parse(text);
+        list = Array.isArray(data) ? data : (data.jobs || data.items || []);
+      } else {
+        list = parseRss(text, new URL(url).hostname);
+      }
+      found += list.length;
+      added += await importJobs(list, new URL(url).hostname);
+    } catch (e) {
+      notes.push(`${url}: ${e.message}`);
+    }
+  }
+  await db.run('UPDATE scan_runs SET finished_at=?, found=?, added=?, notes=? WHERE id=?',
+    [now(), found, added, notes.join(' | '), runId]);
+  return { found, added, notes, sources: urls.length };
+}
+
+// ---------------- API ----------------
+async function api(req, res, url) {
+  const p = url.pathname;
+  const method = req.method;
+  const user = await currentUser(req);
+  const requireUser = () => { if (!user) { fail(res, 401, 'Please sign in first.'); return false; } return true; };
+  const requireRole = (role) => {
+    if (!requireUser()) return false;
+    if (user.role !== role && user.role !== 'admin') { fail(res, 403, `Only ${role} accounts can do this.`); return false; }
+    return true;
+  };
+
+  if (p === '/api/health') return sendJson(res, 200, { ok: true, db: db.kind, time: now() });
+  if (p === '/api/me') return sendJson(res, 200, { user: publicUser(user) });
+
+  // ----- auth -----
+  if (p === '/api/auth/register' && method === 'POST') {
+    if (rateLimited('register:' + req.socket.remoteAddress)) return fail(res, 429, 'Too many attempts. Try again later.');
+    const b = await readBody(req);
+    const email = clean(b.email, 200).toLowerCase();
+    const password = String(b.password || '');
+    const role = b.role === 'employer' ? 'employer' : 'candidate';
+    if (!validEmail(email)) return fail(res, 400, 'Enter a valid email address.');
+    if (password.length < 8) return fail(res, 400, 'Password must be at least 8 characters.');
+    if (await one(db, 'SELECT id FROM users WHERE email = ?', [email])) return fail(res, 409, 'An account with this email already exists. Please sign in.');
+    const id = uid();
+    await db.run('INSERT INTO users (id,email,password_hash,role,email_verified,created_at) VALUES (?,?,?,?,0,?)',
+      [id, email, hashPassword(password), role, now()]);
+    if (role === 'candidate') await ensureProfile(id, clean(b.name, 120));
+    else await ensureCompany(id, clean(b.company || b.name, 200));
+    const vt = await makeAuthToken(id, 'verify', 24 * 3600 * 1000);
+    const link = `${APP_URL}/#/verify?token=${vt}`;
+    const mail = await sendEmail(email, 'Verify your Biomedical Job Portal account',
+      `Welcome to Biomedical Job Portal.\n\nVerify your email: ${link}\n\nThis link works for 24 hours.`);
+    const session = token();
+    await db.run('INSERT INTO sessions (token,user_id,expires_at,created_at) VALUES (?,?,?,?)',
+      [session, id, now() + 30 * 24 * 3600 * 1000, now()]);
+    setSession(res, session);
+    return sendJson(res, 201, {
+      user: publicUser(await one(db, 'SELECT * FROM users WHERE id = ?', [id])),
+      message: mail.delivered ? 'Account created. Please check your email to verify.' : 'Account created. (Email not configured on this server yet — verification link printed to server console.)',
+      ...(IS_PROD ? {} : { dev_verification_link: link }),
+    });
+  }
+  if (p === '/api/auth/login' && method === 'POST') {
+    if (rateLimited('login:' + req.socket.remoteAddress)) return fail(res, 429, 'Too many attempts. Try again later.');
+    const b = await readBody(req);
+    const email = clean(b.email, 200).toLowerCase();
+    const row = await one(db, 'SELECT * FROM users WHERE email = ?', [email]);
+    if (!row || !verifyPassword(String(b.password || ''), row.password_hash)) {
+      return fail(res, 401, 'Email or password is incorrect.');
+    }
+    const session = token();
+    await db.run('INSERT INTO sessions (token,user_id,expires_at,created_at) VALUES (?,?,?,?)',
+      [session, row.id, now() + 30 * 24 * 3600 * 1000, now()]);
+    setSession(res, session);
+    return sendJson(res, 200, { user: publicUser(row) });
+  }
+  if (p === '/api/auth/logout' && method === 'POST') {
+    const t = cookies(req).session;
+    if (t) await db.run('DELETE FROM sessions WHERE token = ?', [t]);
+    res.setHeader('Set-Cookie', 'session=; HttpOnly; Path=/; Max-Age=0');
+    return sendJson(res, 200, { ok: true });
+  }
+  if (p === '/api/auth/verify' && method === 'POST') {
+    const b = await readBody(req);
+    const row = await one(db, "SELECT * FROM auth_tokens WHERE token=? AND purpose='verify' AND expires_at>? AND used_at IS NULL",
+      [clean(b.token, 200), now()]);
+    if (!row) return fail(res, 400, 'Verification link is invalid or expired.');
+    await db.run('UPDATE users SET email_verified=1 WHERE id=?', [row.user_id]);
+    await db.run('UPDATE auth_tokens SET used_at=? WHERE token=?', [now(), row.token]);
+    return sendJson(res, 200, { ok: true, message: 'Email verified. You can now sign in.' });
+  }
+  if (p === '/api/auth/forgot' && method === 'POST') {
+    if (rateLimited('forgot:' + req.socket.remoteAddress)) return fail(res, 429, 'Too many attempts. Try again later.');
+    const b = await readBody(req);
+    const email = clean(b.email, 200).toLowerCase();
+    const row = await one(db, 'SELECT * FROM users WHERE email = ?', [email]);
+    let devLink;
+    if (row) {
+      const rt = await makeAuthToken(row.id, 'reset', 3600 * 1000);
+      devLink = `${APP_URL}/#/reset?token=${rt}`;
+      await sendEmail(email, 'Reset your Biomedical Job Portal password',
+        `Reset your password: ${devLink}\n\nThis link works for 1 hour. If you did not ask for this, ignore this email.`);
+    }
+    // Same response either way, so emails cannot be probed.
+    return sendJson(res, 200, { ok: true, message: 'If that email has an account, a reset link has been sent.', ...(IS_PROD ? {} : { dev_reset_link: devLink }) });
+  }
+  if (p === '/api/auth/reset' && method === 'POST') {
+    const b = await readBody(req);
+    if (String(b.password || '').length < 8) return fail(res, 400, 'Password must be at least 8 characters.');
+    const row = await one(db, "SELECT * FROM auth_tokens WHERE token=? AND purpose='reset' AND expires_at>? AND used_at IS NULL",
+      [clean(b.token, 200), now()]);
+    if (!row) return fail(res, 400, 'Reset link is invalid or expired.');
+    await db.run('UPDATE users SET password_hash=? WHERE id=?', [hashPassword(String(b.password)), row.user_id]);
+    await db.run('UPDATE auth_tokens SET used_at=? WHERE token=?', [now(), row.token]);
+    await db.run('DELETE FROM sessions WHERE user_id=?', [row.user_id]);
+    return sendJson(res, 200, { ok: true, message: 'Password changed. Please sign in.' });
+  }
+
+  // ----- candidate profile -----
+  if (p === '/api/profile' && method === 'GET') {
+    if (!requireRole('candidate')) return;
+    const profile = await ensureProfile(user.id);
+    return sendJson(res, 200, { profile, ats: atsScore({ ...profile, email: user.email }) });
+  }
+  if (p === '/api/profile' && method === 'PUT') {
+    if (!requireRole('candidate')) return;
+    const b = await readBody(req);
+    await ensureProfile(user.id);
+    const fields = ['full_name', 'headline', 'phone', 'location', 'about', 'education',
+      'experience', 'internships', 'skills', 'keywords'];
+    const sets = fields.map(f => `${f}=?`).join(',');
+    await db.run(`UPDATE profiles SET ${sets}, profile_public=?, share_with_employers=?, updated_at=? WHERE user_id=?`,
+      [...fields.map(f => clean(b[f], f === 'about' || f === 'experience' ? 6000 : 2000)),
+       b.profile_public ? 1 : 0, b.share_with_employers === false ? 0 : 1, now(), user.id]);
+    const profile = await getProfile(user.id);
+    return sendJson(res, 200, { profile, ats: atsScore({ ...profile, email: user.email }) });
+  }
+  if (p === '/api/profile/photo' && method === 'POST') {
+    if (!requireRole('candidate')) return;
+    const b = await readBody(req);
+    const up = decodeUpload(b, IMAGE_MIMES, 2 * 1024 * 1024);
+    await ensureProfile(user.id);
+    const fileId = await saveFile(user.id, 'photo', up.filename, up.mime, up.buffer);
+    await db.run('UPDATE profiles SET photo_file_id=?, updated_at=? WHERE user_id=?', [fileId, now(), user.id]);
+    return sendJson(res, 200, { photo_file_id: fileId });
+  }
+  if (p === '/api/profile/resume' && method === 'POST') {
+    if (!requireRole('candidate')) return;
+    const b = await readBody(req);
+    const up = decodeUpload(b, RESUME_MIMES, 5 * 1024 * 1024);
+    await ensureProfile(user.id);
+    const fileId = await saveFile(user.id, 'resume', up.filename, up.mime, up.buffer);
+    const text = extractResumeText(up.buffer, up.filename, up.mime);
+    const fields = text ? parseResumeFields(text) : null;
+    await db.run('UPDATE profiles SET resume_file_id=?, resume_name=?, resume_text=?, updated_at=? WHERE user_id=?',
+      [fileId, up.filename, text.slice(0, 60000), now(), user.id]);
+    return sendJson(res, 200, {
+      resume_file_id: fileId, extracted: !!text, fields,
+      message: text
+        ? 'Resume read. Please review the filled details and save your profile.'
+        : 'Resume saved, but text could not be read automatically (photo/scan resumes need manual entry or an OCR provider). Please fill your details below.',
+    });
+  }
+  if (p === '/api/profile/ats-resume' && method === 'GET') {
+    if (!requireRole('candidate')) return;
+    const profile = await ensureProfile(user.id);
+    const text = buildAtsResume(profile, user.email);
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="resume-ats-friendly.txt"',
+    });
+    return res.end(text);
+  }
+  const candidateMatch = p.match(/^\/api\/candidates\/([0-9a-f-]{36})$/);
+  if (candidateMatch && method === 'GET') {
+    const targetId = candidateMatch[1];
+    const profile = await getProfile(targetId);
+    if (!profile) return fail(res, 404, 'Profile not found.');
+    let allowed = user && (user.id === targetId || user.role === 'admin' || !!profile.profile_public);
+    if (!allowed && user && user.role === 'employer' && profile.share_with_employers) {
+      // Employer may view profiles of people who applied to their jobs.
+      const rel = await one(db,
+        `SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id
+         WHERE a.candidate_id=? AND j.employer_id=? LIMIT 1`, [targetId, user.id]);
+      allowed = !!rel;
+    }
+    if (!allowed) return fail(res, 403, 'This profile is private.');
+    const owner = await one(db, 'SELECT email FROM users WHERE id=?', [targetId]);
+    const showContact = user && (user.id === targetId || user.role === 'employer' || user.role === 'admin');
+    return sendJson(res, 200, {
+      profile: { ...profile, resume_text: undefined, phone: showContact ? profile.phone : '',
+        email: showContact ? owner?.email : '' },
+    });
+  }
+
+  // ----- employer company -----
+  if (p === '/api/company' && method === 'GET') {
+    if (!requireRole('employer')) return;
+    return sendJson(res, 200, { company: await ensureCompany(user.id) });
+  }
+  if (p === '/api/company' && method === 'PUT') {
+    if (!requireRole('employer')) return;
+    const b = await readBody(req);
+    await ensureCompany(user.id);
+    await db.run('UPDATE companies SET name=?,industry=?,location=?,country=?,website=?,about=?,updated_at=? WHERE user_id=?',
+      [clean(b.name, 200), clean(b.industry, 200), clean(b.location, 200), clean(b.country, 100),
+       clean(b.website, 500), clean(b.about, 4000), now(), user.id]);
+    return sendJson(res, 200, { company: await one(db, 'SELECT * FROM companies WHERE user_id=?', [user.id]) });
+  }
+  if (p === '/api/companies' && method === 'GET') {
+    const rows = await db.query(
+      `SELECT c.*, (SELECT COUNT(*) FROM jobs j WHERE j.employer_id=c.user_id AND j.status='open') AS open_jobs
+       FROM companies c WHERE c.name <> '' ORDER BY c.name`);
+    return sendJson(res, 200, { companies: rows });
+  }
+  const companyMatch = p.match(/^\/api\/companies\/([0-9a-f-]{36})$/);
+  if (companyMatch && method === 'GET') {
+    const company = await one(db, 'SELECT * FROM companies WHERE user_id=?', [companyMatch[1]]);
+    if (!company) return fail(res, 404, 'Company not found.');
+    const jobs = await db.query("SELECT * FROM jobs WHERE employer_id=? AND status='open' ORDER BY posted_at DESC", [companyMatch[1]]);
+    const profile = user && user.role === 'candidate' ? await getProfile(user.id) : null;
+    return sendJson(res, 200, { company, jobs: jobs.map(j => jobView(j, profile)) });
+  }
+
+  // ----- files (access controlled) -----
+  const fileMatch = p.match(/^\/api\/files\/([0-9a-f-]{36})$/);
+  if (fileMatch && method === 'GET') {
+    const file = await one(db, 'SELECT * FROM files WHERE id=?', [fileMatch[1]]);
+    if (!file) return fail(res, 404, 'File not found.');
+    let allowed = user && (user.id === file.owner_id || user.role === 'admin');
+    if (!allowed && file.kind === 'photo') {
+      const prof = await one(db, 'SELECT profile_public FROM profiles WHERE photo_file_id=?', [file.id]);
+      allowed = !!prof?.profile_public;
+    }
+    if (!allowed && file.kind === 'logo') allowed = true;
+    if (!allowed && user && user.role === 'employer') {
+      const rel = await one(db,
+        `SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id
+         WHERE a.candidate_id=? AND j.employer_id=? LIMIT 1`, [file.owner_id, user.id]);
+      allowed = !!rel;
+    }
+    if (!allowed) return fail(res, 403, 'You do not have access to this file.');
+    const buf = Buffer.from(file.data_base64, 'base64');
+    res.writeHead(200, {
+      'Content-Type': file.mime, 'Content-Length': buf.length,
+      'Content-Disposition': `inline; filename="${file.filename.replace(/"/g, '')}"`,
+      'Cache-Control': 'private, max-age=300',
+    });
+    return res.end(buf);
+  }
+
+  // ----- jobs -----
+  if (p === '/api/jobs' && method === 'GET') {
+    const q = clean(url.searchParams.get('q'), 200).toLowerCase();
+    const region = clean(url.searchParams.get('region'), 50);
+    const country = clean(url.searchParams.get('country'), 100);
+    const category = clean(url.searchParams.get('category'), 100);
+    const type = clean(url.searchParams.get('type'), 50);
+    const bucket = clean(url.searchParams.get('bucket'), 20); // today | previous | all
+    const sort = clean(url.searchParams.get('sort'), 20);
+    let rows = await db.query("SELECT * FROM jobs WHERE status='open' ORDER BY posted_at DESC LIMIT 500");
+    const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
+    rows = rows.filter(j => {
+      if (region && region !== 'All' && j.region !== region) return false;
+      if (country && country !== 'All' && j.country !== country) return false;
+      if (category && category !== 'All' && j.category !== category) return false;
+      if (type && type !== 'All' && j.job_type !== type) return false;
+      if (bucket === 'today' && j.posted_at < startOfToday.getTime()) return false;
+      if (bucket === 'previous' && j.posted_at >= startOfToday.getTime()) return false;
+      if (q) {
+        const hay = `${j.title} ${j.company} ${j.location} ${j.country} ${j.category} ${j.keywords} ${j.description}`.toLowerCase();
+        if (!q.split(/\s+/).every(w => hay.includes(w))) return false;
+      }
+      return true;
+    });
+    const profile = user && user.role === 'candidate' ? await getProfile(user.id) : null;
+    let saved = new Set(), applied = new Set();
+    if (user) {
+      saved = new Set((await db.query('SELECT job_id FROM saved_jobs WHERE user_id=?', [user.id])).map(r => r.job_id));
+      applied = new Set((await db.query('SELECT job_id FROM applications WHERE candidate_id=?', [user.id])).map(r => r.job_id));
+    }
+    let views = rows.map(j => jobView(j, profile, { saved: saved.has(j.id), applied: applied.has(j.id) }));
+    if (sort === 'match') views.sort((a, b) => (b.match_percent ?? -1) - (a.match_percent ?? -1));
+    if (sort === 'deadline') views.sort((a, b) => (a.deadline_at ?? Infinity) - (b.deadline_at ?? Infinity));
+    const countries = [...new Set((await db.query("SELECT DISTINCT country FROM jobs WHERE status='open' AND country<>''")).map(r => r.country))].sort();
+    const lastScan = await one(db, 'SELECT * FROM scan_runs ORDER BY started_at DESC LIMIT 1');
+    return sendJson(res, 200, { jobs: views, countries, last_scan: lastScan });
+  }
+  const jobMatch = p.match(/^\/api\/jobs\/([0-9a-f-]{36})$/);
+  if (jobMatch && method === 'GET') {
+    const job = await one(db, 'SELECT * FROM jobs WHERE id=?', [jobMatch[1]]);
+    if (!job) return fail(res, 404, 'Job not found.');
+    const profile = user && user.role === 'candidate' ? await getProfile(user.id) : null;
+    return sendJson(res, 200, { job: jobView(job, profile) });
+  }
+  if (p === '/api/jobs' && method === 'POST') {
+    if (!requireRole('employer')) return;
+    const b = await readBody(req);
+    const company = await ensureCompany(user.id);
+    const title = clean(b.title, 300);
+    if (!title) return fail(res, 400, 'Job title is required.');
+    const country = clean(b.country, 100) || company.country || '';
+    const id = uid();
+    const deadline = b.deadline_at ? Date.parse(b.deadline_at) || null : null;
+    await db.run(
+      `INSERT INTO jobs (id,employer_id,title,company,location,country,region,category,job_type,salary,qualification,description,keywords,source_name,source_url,external,is_sample,status,posted_at,deadline_at,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, user.id, title, clean(b.company, 200) || company.name || 'Employer',
+       clean(b.location, 200), country, regionForCountry(country),
+       clean(b.category, 100) || 'Biomedical Engineer', clean(b.job_type, 50) || 'Full-time',
+       clean(b.salary, 200), clean(b.qualification, 2000), clean(b.description, 8000),
+       clean(b.keywords, 1000), 'Biomedical Job Portal', '', 0, 0, 'open', now(), deadline, now(), now()]);
+    return sendJson(res, 201, { job: await one(db, 'SELECT * FROM jobs WHERE id=?', [id]) });
+  }
+  if (jobMatch && (method === 'PUT' || method === 'DELETE')) {
+    if (!requireRole('employer')) return;
+    const job = await one(db, 'SELECT * FROM jobs WHERE id=?', [jobMatch[1]]);
+    if (!job) return fail(res, 404, 'Job not found.');
+    if (job.employer_id !== user.id && user.role !== 'admin') return fail(res, 403, 'This is not your job posting.');
+    if (method === 'DELETE') {
+      await db.run("UPDATE jobs SET status='closed', updated_at=? WHERE id=?", [now(), job.id]);
+      return sendJson(res, 200, { ok: true, message: 'Job closed.' });
+    }
+    const b = await readBody(req);
+    const country = clean(b.country, 100) || job.country;
+    await db.run(
+      `UPDATE jobs SET title=?,location=?,country=?,region=?,category=?,job_type=?,salary=?,qualification=?,description=?,keywords=?,deadline_at=?,updated_at=? WHERE id=?`,
+      [clean(b.title, 300) || job.title, clean(b.location, 200), country, regionForCountry(country),
+       clean(b.category, 100), clean(b.job_type, 50), clean(b.salary, 200),
+       clean(b.qualification, 2000), clean(b.description, 8000), clean(b.keywords, 1000),
+       b.deadline_at ? Date.parse(b.deadline_at) || null : job.deadline_at, now(), job.id]);
+    return sendJson(res, 200, { job: await one(db, 'SELECT * FROM jobs WHERE id=?', [job.id]) });
+  }
+  if (p === '/api/my/jobs' && method === 'GET') {
+    if (!requireRole('employer')) return;
+    const rows = await db.query(
+      `SELECT j.*, (SELECT COUNT(*) FROM applications a WHERE a.job_id=j.id) AS applicants
+       FROM jobs j WHERE j.employer_id=? ORDER BY j.posted_at DESC`, [user.id]);
+    return sendJson(res, 200, { jobs: rows });
+  }
+
+  // ----- saved jobs, applications, messages, alerts -----
+  const saveMatch = p.match(/^\/api\/jobs\/([0-9a-f-]{36})\/save$/);
+  if (saveMatch && method === 'POST') {
+    if (!requireRole('candidate')) return;
+    const existing = await one(db, 'SELECT * FROM saved_jobs WHERE user_id=? AND job_id=?', [user.id, saveMatch[1]]);
+    if (existing) {
+      await db.run('DELETE FROM saved_jobs WHERE user_id=? AND job_id=?', [user.id, saveMatch[1]]);
+      return sendJson(res, 200, { saved: false });
+    }
+    await db.run('INSERT INTO saved_jobs (user_id,job_id,created_at) VALUES (?,?,?)', [user.id, saveMatch[1], now()]);
+    return sendJson(res, 200, { saved: true });
+  }
+  const applyMatch = p.match(/^\/api\/jobs\/([0-9a-f-]{36})\/apply$/);
+  if (applyMatch && method === 'POST') {
+    if (!requireRole('candidate')) return;
+    const job = await one(db, 'SELECT * FROM jobs WHERE id=?', [applyMatch[1]]);
+    if (!job || job.status !== 'open') return fail(res, 404, 'This job is not open.');
+    const b = await readBody(req);
+    const profile = await ensureProfile(user.id);
+    const snapshot = JSON.stringify({
+      full_name: clean(b.full_name, 200) || profile.full_name,
+      email: user.email, phone: clean(b.phone, 50) || profile.phone,
+      headline: profile.headline, skills: profile.skills,
+      resume_file_id: profile.resume_file_id, photo_file_id: profile.photo_file_id,
+    });
+    const existing = await one(db, 'SELECT * FROM applications WHERE job_id=? AND candidate_id=?', [job.id, user.id]);
+    if (existing) return sendJson(res, 200, { application: existing, already_applied: true });
+    const id = uid();
+    await db.run('INSERT INTO applications (id,job_id,candidate_id,status,cover_note,snapshot,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',
+      [id, job.id, user.id, 'pending', clean(b.cover_note, 3000), snapshot, now(), now()]);
+    return sendJson(res, 201, {
+      application: await one(db, 'SELECT * FROM applications WHERE id=?', [id]),
+      external: !!job.external, source_name: job.source_name, source_url: job.source_url,
+      message: job.external
+        ? `Application recorded here for tracking. To finish applying, submit on ${job.source_name} using the Apply Link — we cannot submit into external portals for you.`
+        : 'Application submitted. The employer can now view your profile.',
+    });
+  }
+  if (p === '/api/my/applications' && method === 'GET') {
+    if (!requireRole('candidate')) return;
+    const rows = await db.query(
+      `SELECT a.*, j.title, j.company, j.location, j.country, j.source_name, j.source_url, j.external, j.deadline_at,
+              (SELECT COUNT(*) FROM messages m WHERE m.application_id=a.id AND m.to_user_id=? AND m.read_at IS NULL) AS unread
+       FROM applications a JOIN jobs j ON j.id=a.job_id
+       WHERE a.candidate_id=? ORDER BY a.created_at DESC`, [user.id, user.id]);
+    const counts = { total: rows.length, pending: 0, in_process: 0, replied: 0, shortlisted: 0, rejected: 0, hired: 0 };
+    for (const r of rows) if (counts[r.status] !== undefined) counts[r.status]++;
+    return sendJson(res, 200, { applications: rows, counts });
+  }
+  if (p === '/api/employer/applications' && method === 'GET') {
+    if (!requireRole('employer')) return;
+    const jobId = clean(url.searchParams.get('job_id'), 100);
+    const rows = await db.query(
+      `SELECT a.*, j.title, j.company, pr.full_name, pr.headline, pr.location AS candidate_location,
+              pr.skills, pr.photo_file_id, u.email AS candidate_email
+       FROM applications a JOIN jobs j ON j.id=a.job_id
+       LEFT JOIN profiles pr ON pr.user_id=a.candidate_id
+       JOIN users u ON u.id=a.candidate_id
+       WHERE j.employer_id=? ${jobId ? 'AND a.job_id=?' : ''} ORDER BY a.created_at DESC`,
+      jobId ? [user.id, jobId] : [user.id]);
+    return sendJson(res, 200, { applications: rows });
+  }
+  const statusMatch = p.match(/^\/api\/applications\/([0-9a-f-]{36})\/status$/);
+  if (statusMatch && method === 'PUT') {
+    if (!requireRole('employer')) return;
+    const b = await readBody(req);
+    const allowed = ['pending', 'in_process', 'replied', 'shortlisted', 'rejected', 'hired'];
+    if (!allowed.includes(b.status)) return fail(res, 400, 'Invalid status.');
+    const app = await one(db,
+      `SELECT a.* FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=? AND j.employer_id=?`,
+      [statusMatch[1], user.id]);
+    if (!app) return fail(res, 404, 'Application not found for your jobs.');
+    await db.run('UPDATE applications SET status=?, updated_at=? WHERE id=?', [b.status, now(), app.id]);
+    return sendJson(res, 200, { ok: true });
+  }
+  if (p === '/api/messages' && method === 'GET') {
+    if (!requireUser()) return;
+    const rows = await db.query(
+      `SELECT m.*, j.title AS job_title, j.company,
+              CASE WHEN m.from_user_id=? THEN 'me' ELSE 'them' END AS direction
+       FROM messages m LEFT JOIN applications a ON a.id=m.application_id
+       LEFT JOIN jobs j ON j.id=a.job_id
+       WHERE m.from_user_id=? OR m.to_user_id=? ORDER BY m.created_at DESC LIMIT 200`,
+      [user.id, user.id, user.id]);
+    await db.run('UPDATE messages SET read_at=? WHERE to_user_id=? AND read_at IS NULL', [now(), user.id]);
+    return sendJson(res, 200, { messages: rows });
+  }
+  if (p === '/api/messages' && method === 'POST') {
+    if (!requireUser()) return;
+    const b = await readBody(req);
+    const body = clean(b.body, 4000);
+    if (!body) return fail(res, 400, 'Message is empty.');
+    const app = await one(db,
+      `SELECT a.*, j.employer_id FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`,
+      [clean(b.application_id, 100)]);
+    if (!app) return fail(res, 404, 'Application not found.');
+    let toUserId;
+    if (user.id === app.candidate_id) toUserId = app.employer_id;
+    else if (user.id === app.employer_id) toUserId = app.candidate_id;
+    else return fail(res, 403, 'You are not part of this application.');
+    if (!toUserId) return fail(res, 400, 'This job came from an external source; message the employer on the original portal.');
+    const id = uid();
+    await db.run('INSERT INTO messages (id,application_id,from_user_id,to_user_id,body,created_at) VALUES (?,?,?,?,?,?)',
+      [id, app.id, user.id, toUserId, body, now()]);
+    if (user.role === 'employer') {
+      await db.run("UPDATE applications SET status='replied', updated_at=? WHERE id=? AND status IN ('pending','in_process')", [now(), app.id]);
+    }
+    return sendJson(res, 201, { message: await one(db, 'SELECT * FROM messages WHERE id=?', [id]) });
+  }
+  if (p === '/api/alerts' && method === 'GET') {
+    if (!requireUser()) return;
+    return sendJson(res, 200, { alerts: await db.query('SELECT * FROM job_alerts WHERE user_id=? ORDER BY created_at DESC', [user.id]) });
+  }
+  if (p === '/api/alerts' && method === 'POST') {
+    if (!requireUser()) return;
+    const b = await readBody(req);
+    const id = uid();
+    await db.run('INSERT INTO job_alerts (id,user_id,keyword,region,country,category,frequency,created_at) VALUES (?,?,?,?,?,?,?,?)',
+      [id, user.id, clean(b.keyword, 200), clean(b.region, 50), clean(b.country, 100),
+       clean(b.category, 100), b.frequency === 'twice_daily' ? 'twice_daily' : 'daily', now()]);
+    return sendJson(res, 201, { alert: await one(db, 'SELECT * FROM job_alerts WHERE id=?', [id]) });
+  }
+  const alertMatch = p.match(/^\/api\/alerts\/([0-9a-f-]{36})$/);
+  if (alertMatch && method === 'DELETE') {
+    if (!requireUser()) return;
+    await db.run('DELETE FROM job_alerts WHERE id=? AND user_id=?', [alertMatch[1], user.id]);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // ----- scheduled scan + import (protected by CRON_SECRET) -----
+  const cronOk = () => {
+    const secret = process.env.CRON_SECRET || '';
+    return secret && secret !== 'change-me-to-a-long-random-secret' &&
+      (req.headers['x-cron-secret'] === secret || url.searchParams.get('secret') === secret);
+  };
+  if (p === '/api/admin/scan' && method === 'POST') {
+    if (!cronOk() && !(user && user.role === 'admin')) return fail(res, 403, 'Invalid cron secret.');
+    return sendJson(res, 200, await runScan());
+  }
+  if (p === '/api/admin/import-jobs' && method === 'POST') {
+    if (!cronOk() && !(user && user.role === 'admin')) return fail(res, 403, 'Invalid cron secret.');
+    const b = await readBody(req);
+    const list = Array.isArray(b) ? b : (b.jobs || []);
+    const added = await importJobs(list, clean(b.source_name, 200) || 'Imported');
+    return sendJson(res, 200, { received: list.length, added });
+  }
+  if (p === '/api/scan-status' && method === 'GET') {
+    const last = await one(db, 'SELECT * FROM scan_runs ORDER BY started_at DESC LIMIT 1');
+    return sendJson(res, 200, { last_scan: last, feeds_configured: String(process.env.JOB_FEED_URLS || '').split(',').filter(s => s.trim()).length });
+  }
+
+  return fail(res, 404, 'Not found.');
+}
+
+// ---------------- static site + SEO files ----------------
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
+
+async function serveStatic(req, res, url) {
+  if (url.pathname === '/robots.txt') {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    return res.end(`User-agent: *\nAllow: /\nSitemap: ${APP_URL}/sitemap.xml\n`);
+  }
+  if (url.pathname === '/sitemap.xml') {
+    const jobs = await db.query("SELECT id, updated_at FROM jobs WHERE status='open' ORDER BY posted_at DESC LIMIT 500");
+    const urls = ['/', '/#/jobs', '/#/companies', ...jobs.map(j => `/#/job/${j.id}`)];
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+      urls.map(u => `  <url><loc>${APP_URL}${u}</loc></url>`).join('\n') + '\n</urlset>\n';
+    res.writeHead(200, { 'Content-Type': 'application/xml' });
+    return res.end(xml);
+  }
+  const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\//, '');
+  const filePath = path.join(ROOT, 'public', rel);
+  if (!filePath.startsWith(path.join(ROOT, 'public')) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    // SPA fallback
+    const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'));
+    res.writeHead(200, { 'Content-Type': MIME['.html'] });
+    return res.end(index);
+  }
+  res.writeHead(200, {
+    'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream',
+    'Cache-Control': rel === 'index.html' ? 'no-cache' : 'public, max-age=3600',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'same-origin',
+  });
+  return res.end(fs.readFileSync(filePath));
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  try {
+    if (url.pathname.startsWith('/api/')) await api(req, res, url);
+    else await serveStatic(req, res, url);
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) fail(res, e.status || 500, e.status ? e.message : 'Something went wrong. Please try again.');
+  }
+});
+server.listen(PORT, () => {
+  console.log(`Biomedical Job Portal running at http://localhost:${PORT} (database: ${db.kind})`);
+});
