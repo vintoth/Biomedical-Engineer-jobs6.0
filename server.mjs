@@ -438,6 +438,13 @@ const DEFAULT_FEEDS = [
   // biomedical roles there will flow in automatically.
   { name: 'SmartRecruiters (NMC Healthcare)', kind: 'smartrecruiters', slug: 'NMCHealthcare',
     url: 'https://api.smartrecruiters.com/v1/companies/NMCHealthcare/postings?limit=100' },
+  // Jobs Every Hour location/skill feeds (free, link back, <=1 fetch/hour;
+  // scan runs twice a day): India newest + medical-devices newest, strict
+  // biomedical title filtering applies. Helps Tamil Nadu/India coverage.
+  { name: 'Jobs Every Hour', kind: 'jobseveryhour',
+    url: 'https://jobseveryhour.com/api/v1/locations/india.json' },
+  { name: 'Jobs Every Hour', kind: 'jobseveryhour',
+    url: 'https://jobseveryhour.com/api/v1/skills/medical-devices.json' },
   // Dev Global Jobs free display API (attribution: source name shown).
   ...['biomedical engineer', 'clinical engineer', 'medical device',
       'medical equipment', 'field service engineer'].map(q => ({
