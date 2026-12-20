@@ -127,7 +127,7 @@ const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 // ---------------- seed sample jobs (clearly labelled) ----------------
 async function seedSampleJobs() {
-  if (process.env.SEED_SAMPLE_JOBS === 'false') return;
+  if (process.env.SEED_SAMPLE_JOBS === 'false') { await db.run('DELETE FROM jobs WHERE is_sample=1'); return; }
   const existing = await one(db, 'SELECT COUNT(*) AS c FROM jobs');
   if (Number(existing.c) > 0) return;
   const day = 24 * 3600 * 1000;
@@ -263,6 +263,12 @@ const DEFAULT_FEEDS = [
       // Zeiss (microscopy/medical), Medline (medical supplies/devices).
       'fujifilm', 'agilent-technologies', 'sysmex', 'johnson-johnson',
       'davita', 'zeiss', 'medline',
+      // Added 2026-12-20 round 3 (user company list 31-63 + Indian/Gulf
+      // check): Werfen, PerkinElmer (19 India-located), Hamilton Medical
+      // (ventilators), ZOLL Medical (defibrillators, 4 India-located),
+      // Waters and Hamilton (lab/medical field service).
+      'werfen', 'perkinelmer', 'hamilton-medical', 'zoll-medical',
+      'waters', 'hamilton',
       'cleveland-clinic', 'mayo-clinic'].map(slug => ({
     name: 'Jobs Every Hour', kind: 'jobseveryhour',
     url: `https://jobseveryhour.com/api/v1/companies/${slug}.json`,
@@ -282,6 +288,17 @@ const DEFAULT_FEEDS = [
   // BD, Stryker, Boston Scientific, Edwards, Zimmer Biomet, Olympus,
   // Canon Medical, Dräger, Getinge, B. Braun, Terumo, Asahi Kasei,
   // Thermo Fisher, Roche, bioMérieux and Mindray were also checked
+  // Round 3 (2026-12-20): Phoenix Medical Systems, Trivitron, BPL Medical,
+  // Skanray, Poly Medicure, Sahajanand, Meril, Transasia, CPC, Agappe,
+  // Allengers, Blue Star, Aster DM, NMC, Mediclinic, Burjeel, Saudi
+  // German, Apollo/Fortis/Manipal/Max/Narayana/Medanta hospitals, Penlon,
+  // Allied Healthcare, Arjo, Beckman Coulter, Siemens Diagnostics, HORIBA,
+  // Ortho/QuidelOrtho, Radiometer, Löwenstein, Fisher & Paykel, Vyaire,
+  // Schiller, Cardiac Science, Physio-Control, Nihon Kohden, Spacelabs,
+  // Hillrom, Steris, Belimed: no Jobs Every Hour feed, no usable public
+  // ATS board, Dev Global Jobs company search empty/irrelevant.
+  // Beckman Coulter + Radiometer are Danaher companies; their roles may
+  // appear inside the Danaher feed already added (no separate feed).
   // 2026-12-20: no Jobs Every Hour feed and no usable public
   // SmartRecruiters/Greenhouse/Lever/Ashby board found, so they cannot be
   // added without a partner/API arrangement. Fresenius Kabi has a feed
