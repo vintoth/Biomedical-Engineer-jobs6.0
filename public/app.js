@@ -707,16 +707,19 @@ async function pageDashboard() {
     ${me.email_verified ? '' : '<div class="notice">Please verify your email using the link we sent you.</div>'}
     <div class="layout">
       <div>${profileSidebar(mine.counts)}
-        <section class="card"><h3>Job alerts</h3>
-          ${alerts.alerts.length ? alerts.alerts.map(a => `<p class="small">${esc(a.keyword || 'All jobs')} · ${esc(a.region || 'All regions')} ${esc(a.country || '')}
-            <button class="btn ghost small-btn" data-del-alert="${a.id}">Delete</button></p>`).join('') : '<p class="muted small">No alerts yet.</p>'}
-          <form id="alertForm">
-            <label for="alertKeyword">Keyword</label><input id="alertKeyword" name="keyword" placeholder="ventilator, field service…">
-            <label for="alertRegion">Region</label>
-            <select id="alertRegion" name="region"><option value="">All regions</option><option>India</option><option>Gulf</option><option>Worldwide</option></select>
-            <p><button class="btn secondary small-btn" type="submit">Create alert</button></p>
-          </form>
-        </section>
+        <details class="card job-alerts">
+          <summary><strong>Job alerts</strong><span class="muted small"> ${alerts.alerts.length ? `(${alerts.alerts.length} saved)` : "(set once)"}</span></summary>
+          <div class="job-alerts-content">
+            ${alerts.alerts.length ? alerts.alerts.map(a => `<p class="small">${esc(a.keyword || "All jobs")} · ${esc(a.region || "All regions")} ${esc(a.country || "")}
+              <button class="btn ghost small-btn" data-del-alert="${a.id}">Delete</button></p>`).join("") : '<p class="muted small">No alerts yet.</p>'}
+            <form id="alertForm">
+              <label for="alertKeyword">Keyword</label><input id="alertKeyword" name="keyword" placeholder="ventilator, field service…">
+              <label for="alertRegion">Region</label>
+              <select id="alertRegion" name="region"><option value="">All regions</option><option>India</option><option>Gulf</option><option>Worldwide</option></select>
+              <p><button class="btn secondary small-btn" type="submit">Create alert</button></p>
+            </form>
+          </div>
+        </details>
       </div>
       <div>
         <div id="dashFilters">${quickFilterBar({}, today.countries || [])}</div>
