@@ -281,6 +281,15 @@ function profileSidebar(counts) {
     </div>` : ''}
     <p style="margin-top:12px"><a class="btn secondary small-btn" href="#/profile">View / edit profile</a></p>
     ${onboardingChecklist(p)}
+  </section>
+  <section class="card insta-promo" aria-label="Biomedical Learning Hub on Instagram">
+    <div class="insta-promo-brand">
+      <span class="insta-promo-icon" aria-hidden="true">◎</span>
+      <div><h3>Biomedical Learning Hub</h3><p>Biomedical knowledge • Learning • Community</p></div>
+    </div>
+    <p>For more biomedical-related videos or job inquiries, please follow this page.</p>
+    <a class="insta-promo-handle" href="https://www.instagram.com/biomedicallearninghub/" target="_blank" rel="noopener noreferrer">@biomedicallearninghub ↗</a>
+    <a class="btn insta-promo-button" href="https://www.instagram.com/biomedicallearninghub/" target="_blank" rel="noopener noreferrer">◎ Instagram Profile Link</a>
   </section></aside>`;
 }
 
