@@ -59,6 +59,26 @@ function verifyPassword(password, stored) {
 const token = () => crypto.randomBytes(32).toString('hex');
 
 async function sendEmail(to, subject, text) {
+  // Mailjet free plan: verified single sender can email any recipient
+  // (200/day) without owning a domain. Preferred while Brevo reviews us.
+  const mjKey = process.env.MAILJET_API_KEY, mjSecret = process.env.MAILJET_SECRET_KEY;
+  if (mjKey && mjSecret) {
+    const fromRaw = process.env.EMAIL_FROM || '';
+    const m = fromRaw.match(/^(.*?)\s*<([^>]+)>$/);
+    const from = m
+      ? { Name: m[1].trim() || 'Biomedical Job Portal', Email: m[2].trim() }
+      : { Name: 'Biomedical Job Portal', Email: fromRaw.trim() };
+    try {
+      const r = await fetch('https://api.mailjet.com/v3.1/send', {
+        method: 'POST',
+        headers: { Authorization: 'Basic ' + Buffer.from(mjKey + ':' + mjSecret).toString('base64'), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Messages: [{ From: from, To: [{ Email: to }], Subject: subject, TextPart: text }] }),
+      });
+      if (!r.ok) { console.error('Mailjet email error', r.status, (await r.text()).slice(0,300)); }
+      else return { delivered: true };
+    } catch (e) { console.error('Mailjet email failed', e.message); }
+    // fall through to Brevo/Resend on failure
+  }
   // Brevo free plan: one verified sender address can email any recipient
   // (300/day) without owning a domain. Preferred when configured.
   const brevoKey = process.env.BREVO_API_KEY;
