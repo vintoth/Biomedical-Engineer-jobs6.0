@@ -13,6 +13,10 @@ import { extractResumeText, parseResumeFields } from './lib/extract.mjs';
 import { matchPercent, atsScore, buildAtsResume } from './lib/match.mjs';
 import { parseExperience, experienceMatches } from './lib/experience.mjs';
 import { buildAtsResumePdf } from './lib/pdf.mjs';
+import {
+  baseUrl, robotsTxt, sitemapXml, renderJobsIndex, renderJobPage,
+  renderCompaniesIndex, renderCompanyPage, renderNotFound, esc as escHtml,
+} from './lib/seo.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -801,7 +805,12 @@ async function api(req, res, url) {
     const job = await one(db, 'SELECT * FROM jobs WHERE id=?', [jobMatch[1]]);
     if (!job) return fail(res, 404, 'Job not found.');
     const profile = user && user.role === 'candidate' ? await getProfile(user.id) : null;
-    return sendJson(res, 200, { job: jobView(job, profile) });
+    let saved = false, applied = false;
+    if (user) {
+      saved = !!(await one(db, 'SELECT job_id FROM saved_jobs WHERE user_id=? AND job_id=?', [user.id, job.id]));
+      applied = !!(await one(db, 'SELECT id FROM applications WHERE candidate_id=? AND job_id=?', [user.id, job.id]));
+    }
+    return sendJson(res, 200, { job: jobView(job, profile, { saved, applied }) });
   }
   if (p === '/api/jobs' && method === 'POST') {
     if (!requireRole('employer')) return;
@@ -875,16 +884,24 @@ async function api(req, res, url) {
       resume_file_id: profile.resume_file_id, photo_file_id: profile.photo_file_id,
     });
     const existing = await one(db, 'SELECT * FROM applications WHERE job_id=? AND candidate_id=?', [job.id, user.id]);
-    if (existing) return sendJson(res, 200, { application: existing, already_applied: true });
+    // Honest confirmation: employer_visible is true ONLY for jobs posted by
+    // an employer on this portal. External jobs are tracking-only here;
+    // receipt confirmation can only come from the original website.
+    const confirmation = {
+      external: !!job.external, source_name: job.source_name, source_url: job.source_url,
+      employer_visible: !job.external && !!job.employer_id,
+      job_title: job.title, company: job.company,
+      message: job.external
+        ? 'Saved in your Applied jobs. Final submission happens on the original website — employer confirmation comes from them, not this portal.'
+        : 'Employer can now view your profile and resume on this portal.',
+    };
+    if (existing) return sendJson(res, 200, { application: existing, already_applied: true, ...confirmation });
     const id = uid();
     await db.run('INSERT INTO applications (id,job_id,candidate_id,status,cover_note,snapshot,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',
       [id, job.id, user.id, 'pending', clean(b.cover_note, 3000), snapshot, now(), now()]);
     return sendJson(res, 201, {
       application: await one(db, 'SELECT * FROM applications WHERE id=?', [id]),
-      external: !!job.external, source_name: job.source_name, source_url: job.source_url,
-      message: job.external
-        ? `Application recorded here for tracking. To finish applying, submit on ${job.source_name} using the Apply Link — we cannot submit into external portals for you.`
-        : 'Application submitted. The employer can now view your profile.',
+      already_applied: false, ...confirmation,
     });
   }
   if (p === '/api/my/applications' && method === 'GET') {
@@ -1030,26 +1047,117 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
   '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
   '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
 
+const sendHtml = (res, status, html) => {
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'public, max-age=300',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'same-origin',
+  });
+  return res.end(html);
+};
+
+// Homepage HTML with crawlable fallback content (h1, description, latest
+// job links) inside #app; the SPA replaces it as soon as it loads.
+async function homepageHtml(req) {
+  const base = baseUrl(req);
+  let html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  html = html.replace('</head>',
+    `<link rel="canonical" href="${base}/">\n<meta property="og:url" content="${base}/">\n</head>`);
+  let latest = [];
+  try {
+    latest = await db.query(
+      "SELECT id,title,company,location,country FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 20");
+  } catch { /* DB hiccup: still serve the shell */ }
+  const fallback = `<section class="hero">
+    <h1>Biomedical Engineering Jobs in India, Gulf &amp; Worldwide</h1>
+    <p>Find biomedical engineer, clinical engineering, medical equipment and field
+    service jobs in India, Gulf countries (UAE, Saudi Arabia, Qatar, Kuwait, Oman,
+    Bahrain) and worldwide. Create a free profile, upload your resume, see your
+    match percentage for every job and apply.</p>
+    <p><a class="btn" href="/jobs">Browse latest jobs</a>
+    <a class="btn secondary" href="/#/register">Create free profile</a></p>
+  </section>
+  ${latest.length ? `<section><h2>Latest biomedical jobs</h2><ul>${
+    latest.map(j => `<li><a href="/jobs/${escHtml(j.id)}">${escHtml(j.title)}</a> — ${escHtml(j.company)}${
+      [j.location, j.country].filter(Boolean).length
+        ? ' · ' + escHtml([j.location, j.country].filter(Boolean).join(', ')) : ''}</li>`).join('')
+  }</ul><p><a href="/jobs">See all jobs</a> · <a href="/companies">Companies hiring</a></p></section>` : ''}`;
+  return html.replace('<p class="loading">Loading…</p>', fallback);
+}
+
 async function serveStatic(req, res, url) {
+  const base = baseUrl(req);
   if (url.pathname === '/robots.txt') {
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    return res.end(`User-agent: *\nAllow: /\nSitemap: ${APP_URL}/sitemap.xml\n`);
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
+    return res.end(robotsTxt(base));
   }
   if (url.pathname === '/sitemap.xml') {
-    const jobs = await db.query("SELECT id, updated_at FROM jobs WHERE status='open' ORDER BY posted_at DESC LIMIT 500");
-    const urls = ['/', '/#/jobs', '/#/companies', ...jobs.map(j => `/#/job/${j.id}`)];
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-      urls.map(u => `  <url><loc>${APP_URL}${u}</loc></url>`).join('\n') + '\n</urlset>\n';
-    res.writeHead(200, { 'Content-Type': 'application/xml' });
-    return res.end(xml);
+    const jobs = await db.query(
+      "SELECT id, updated_at, posted_at FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 5000");
+    const companies = await db.query(
+      "SELECT user_id, updated_at FROM companies WHERE name <> '' ORDER BY name LIMIT 1000");
+    const newest = jobs[0]?.updated_at || jobs[0]?.posted_at;
+    const entries = [
+      { loc: `${base}/`, lastmod: newest, changefreq: 'daily', priority: '1.0' },
+      { loc: `${base}/jobs`, lastmod: newest, changefreq: 'daily', priority: '0.9' },
+      { loc: `${base}/companies`, changefreq: 'weekly', priority: '0.7' },
+      ...jobs.map(j => ({
+        loc: `${base}/jobs/${j.id}`, lastmod: j.updated_at || j.posted_at,
+        changefreq: 'weekly', priority: '0.8',
+      })),
+      ...companies.map(c => ({
+        loc: `${base}/companies/${c.user_id}`, lastmod: c.updated_at,
+        changefreq: 'weekly', priority: '0.6',
+      })),
+    ];
+    res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
+    return res.end(sitemapXml(entries));
+  }
+  // Server-rendered crawlable pages (real URLs, no hash).
+  if (url.pathname === '/jobs' || url.pathname === '/jobs/') {
+    const jobs = await db.query(
+      "SELECT * FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 100");
+    return sendHtml(res, 200, renderJobsIndex(jobs, base));
+  }
+  const jobPage = url.pathname.match(/^\/jobs\/([0-9a-f-]{36})\/?$/);
+  if (jobPage) {
+    const job = await one(db, 'SELECT * FROM jobs WHERE id=?', [jobPage[1]]);
+    if (!job) return sendHtml(res, 404, renderNotFound(base, 'Job'));
+    const related = await db.query(
+      `SELECT * FROM jobs WHERE status='open' AND is_sample=0 AND id<>?
+       ORDER BY (category=?) DESC, (country=?) DESC, posted_at DESC LIMIT 6`,
+      [job.id, job.category || '', job.country || '']);
+    return sendHtml(res, 200, renderJobPage(job, base, related));
+  }
+  if (url.pathname === '/companies' || url.pathname === '/companies/') {
+    const companies = await db.query(
+      `SELECT c.*, (SELECT COUNT(*) FROM jobs j WHERE j.employer_id=c.user_id AND j.status='open') AS open_jobs
+       FROM companies c WHERE c.name <> '' ORDER BY c.name`);
+    return sendHtml(res, 200, renderCompaniesIndex(companies, base));
+  }
+  const companyPage = url.pathname.match(/^\/companies\/([0-9a-f-]{36})\/?$/);
+  if (companyPage) {
+    const company = await one(db, 'SELECT * FROM companies WHERE user_id=?', [companyPage[1]]);
+    if (!company || !company.name) return sendHtml(res, 404, renderNotFound(base, 'Company'));
+    const jobs = await db.query(
+      "SELECT * FROM jobs WHERE employer_id=? AND status='open' ORDER BY posted_at DESC LIMIT 100",
+      [companyPage[1]]);
+    return sendHtml(res, 200, renderCompanyPage(company, jobs, base));
+  }
+  if (url.pathname === '/' || url.pathname === '/index.html') {
+    res.writeHead(200, {
+      'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
+    });
+    return res.end(await homepageHtml(req));
   }
   const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\//, '');
   const filePath = path.join(ROOT, 'public', rel);
   if (!filePath.startsWith(path.join(ROOT, 'public')) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    // SPA fallback
-    const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'));
-    res.writeHead(200, { 'Content-Type': MIME['.html'] });
-    return res.end(index);
+    // SPA fallback (with crawlable homepage content)
+    res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
+    return res.end(await homepageHtml(req));
   }
   res.writeHead(200, {
     'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream',

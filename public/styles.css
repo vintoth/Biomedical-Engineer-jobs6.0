@@ -214,3 +214,12 @@ pre.resume{white-space:pre-wrap;background:#f8fafc;border:1px solid var(--line);
   .profile-headline{font-size:15px}
   .profile-section h2{font-size:17px}
 }
+
+/* application confirmation */
+.success-screen{text-align:center;padding:34px 22px}
+.success-tick{width:84px;height:84px;margin:0 auto 14px;border-radius:50%;
+  background:#e2f3e9;color:var(--green);border:3px solid #a9d8bc;
+  display:grid;place-items:center;font-size:46px;font-weight:800;line-height:1}
+.success-screen .success-box,.success-screen .notice{text-align:left;max-width:560px;margin:16px auto}
+.apply-confirm{display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;
+  background:#fff8e1;border:1px solid #f0d48a;border-radius:12px;padding:10px 12px;margin-top:10px}

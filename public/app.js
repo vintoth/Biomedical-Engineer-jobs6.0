@@ -69,13 +69,56 @@ function jobCard(job) {
     ${job.matched_skills?.length ? `<div class="matched-skills">${job.matched_skills.slice(0, 6).map(s => `<span class="chip green">${esc(s)}</span>`).join('')}</div>` : ''}
     <div class="job-actions">
       ${job.external && job.source_url
-        ? `<a class="btn" href="${esc(job.source_url)}" target="_blank" rel="noopener noreferrer">Apply Link ↗</a>`
+        ? `<a class="btn" href="${esc(job.source_url)}" target="_blank" rel="noopener noreferrer" data-apply-link="${job.id}" data-applied="${job.applied ? 1 : 0}">Apply Link ↗</a>`
         : `<a class="btn" href="#/job/${job.id}/apply">Apply</a>`}
       <a class="btn secondary" href="#/job/${job.id}">Detail Apply</a>
       ${me?.role === 'candidate' ? `<button class="btn ghost small-btn" data-save="${job.id}">${job.saved ? '♥ Saved' : '♡ Save'}</button>` : ''}
       ${job.applied ? '<span class="chip green">Applied ✓</span>' : ''}
     </div>
   </article>`;
+}
+// Application status chip shown in Applied jobs. "pending" = submitted ✓
+// (employer on this portal can view the profile; for external jobs it only
+// means tracked here — labelled separately, never faked as received).
+const STATUS_CHIP = {
+  pending: ['Submitted ✓', 'green'], in_process: ['In process', ''],
+  shortlisted: ['Shortlisted ✓', 'green'], replied: ['Replied 💬', 'green'],
+  hired: ['Hired 🎉', 'green'], rejected: ['Rejected', 'gold'],
+};
+function statusChip(a) {
+  const [label, cls] = STATUS_CHIP[a.status] || [String(a.status || '').replace('_', ' '), ''];
+  return `<span class="chip ${cls}">${esc(label)}</span>`;
+}
+
+// Apply Link (external site): after the click, ask whether they actually
+// submitted there; only a Yes records it as applied/tracked with a tick.
+function bindApplyLinkConfirm(root = app) {
+  root.querySelectorAll('[data-apply-link]').forEach(link => {
+    if (link.dataset.bound) return;
+    link.dataset.bound = '1';
+    link.addEventListener('click', () => {
+      if (me?.role !== 'candidate' || link.dataset.applied === '1') return;
+      const jobId = link.dataset.applyLink;
+      const host = link.closest('.job-actions') || link.parentElement;
+      if (!host || host.querySelector('.apply-confirm')) return;
+      const bar = document.createElement('div');
+      bar.className = 'apply-confirm';
+      bar.innerHTML = `<span>Did you submit on the original website?</span>
+        <button type="button" class="btn small-btn" data-confirm-yes>Yes, track it ✓</button>
+        <button type="button" class="btn ghost small-btn" data-confirm-no>Not yet</button>`;
+      host.appendChild(bar);
+      bar.querySelector('[data-confirm-no]').addEventListener('click', () => bar.remove());
+      bar.querySelector('[data-confirm-yes]').addEventListener('click', async () => {
+        try {
+          await api(`/api/jobs/${jobId}/apply`, { method: 'POST', body: {} });
+          link.dataset.applied = '1';
+          bar.innerHTML = '<span class="chip green">Applied ✓</span> ' +
+            '<span class="small muted">Tracked in your Applied jobs. Employer confirmation comes from the original website.</span>';
+          toast('Application tracked ✓');
+        } catch (e) { toast(e.message); }
+      });
+    });
+  });
 }
 function bindSaveButtons(root = app) {
   root.querySelectorAll('[data-save]').forEach(btn => btn.addEventListener('click', async () => {
@@ -85,6 +128,7 @@ function bindSaveButtons(root = app) {
       toast(r.saved ? 'Job saved.' : 'Removed from saved jobs.');
     } catch (e) { toast(e.message); }
   }));
+  bindApplyLinkConfirm(root);
 }
 
 const PAGE_SIZE = 10;
@@ -334,7 +378,7 @@ async function pageJobDetail(id) {
     <p style="white-space:pre-wrap">${esc(job.description || 'No description provided. Check the original posting.')}</p>
     <div class="job-actions">
       ${job.external && job.source_url
-        ? `<a class="btn" href="${esc(job.source_url)}" target="_blank" rel="noopener noreferrer">Apply Link — original site ↗</a>` : ''}
+        ? `<a class="btn" href="${esc(job.source_url)}" target="_blank" rel="noopener noreferrer" data-apply-link="${job.id}" data-applied="${job.applied ? 1 : 0}">Apply Link — original site ↗</a>` : ''}
       <a class="btn ${job.external ? 'secondary' : ''}" href="#/job/${job.id}/apply">Apply Next →</a>
       ${me?.role === 'candidate' ? `<button class="btn ghost" data-save="${job.id}">${job.saved ? '♥ Saved' : '♡ Save job'}</button>` : ''}
     </div>
@@ -374,7 +418,7 @@ async function pageApply(id) {
       <p class="small muted">By submitting, you agree to share your profile and resume with this employer
       ${job.external ? 'for tracking here; you must also submit on the original site' : ''}.</p>
       <button class="btn" type="submit">Submit application</button>
-      ${job.external && job.source_url ? `<a class="btn secondary" href="${esc(job.source_url)}" target="_blank" rel="noopener noreferrer">Apply Link — original site ↗</a>` : ''}
+      ${job.external && job.source_url ? `<a class="btn secondary" href="${esc(job.source_url)}" target="_blank" rel="noopener noreferrer" data-apply-link="${job.id}" data-applied="${job.applied ? 1 : 0}">Apply Link — original site ↗</a>` : ''}
     </form>
     <div id="applyResult"></div>
   </section>`;
@@ -386,11 +430,27 @@ async function pageApply(id) {
         method: 'POST',
         body: { full_name: fd.get('full_name'), phone: fd.get('phone'), cover_note: fd.get('cover_note') },
       });
-      document.getElementById('applyResult').innerHTML =
-        `<div class="success-box"><strong>${r.already_applied ? 'Already applied.' : 'Application submitted ✓'}</strong>
-         <p>${esc(r.message || '')}</p>
-         <p><a href="#/dashboard">Go to my dashboard</a>${r.external && r.source_url ? ` · <a href="${esc(r.source_url)}" target="_blank" rel="noopener noreferrer">Finish on ${esc(r.source_name)} ↗</a>` : ''}</p></div>`;
-      toast('Application saved.');
+      const appliedDate = fmtDate(r.application?.created_at || Date.now());
+      app.innerHTML = `<section class="card success-screen">
+        <div class="success-tick" aria-hidden="true">✓</div>
+        <h1>${r.already_applied ? 'Already applied ✓' : 'Application submitted ✓'}</h1>
+        <p><strong>${esc(r.job_title || job.title)}</strong> at <strong>${esc(r.company || job.company)}</strong></p>
+        <p class="muted">Applied on ${appliedDate} · Status: ${statusChip(r.application || { status: 'pending' })}</p>
+        <div class="${r.employer_visible ? 'success-box' : 'notice'}">
+          ${r.employer_visible
+            ? '✅ <strong>Employer can now view your profile</strong> and resume on this portal. ' +
+              'If they reply, it will appear in your Messages and Applied jobs status.'
+            : '📌 <strong>Saved in your Applied jobs.</strong> Final submission happens on the ' +
+              'original website — employer confirmation comes from them, not this portal.'}
+        </div>
+        <p>
+          ${r.external && r.source_url ? `<a class="btn" href="${esc(r.source_url)}" target="_blank" rel="noopener noreferrer">Finish on ${esc(r.source_name)} ↗</a> ` : ''}
+          <a class="btn ${r.external ? 'secondary' : ''}" href="#/dashboard">Go to my Applied jobs</a>
+          <a class="btn ghost" href="#/jobs">Find more jobs</a>
+        </p>
+      </section>`;
+      window.scrollTo(0, 0);
+      toast('Application submitted ✓');
     } catch (err) { toast(err.message); }
   });
 }
@@ -500,8 +560,9 @@ async function pageDashboard() {
   const appliedCard = (a) => `
     <article class="card">
       <div class="job-top"><h3 style="margin:0"><a href="#/job/${a.job_id}">${esc(a.title)}</a></h3>
-      <span class="chip ${a.status === 'replied' || a.status === 'shortlisted' || a.status === 'hired' ? 'green' : a.status === 'rejected' ? 'gold' : ''}">${esc(a.status.replace('_', ' '))}</span></div>
+      ${statusChip(a)}</div>
       <p class="job-meta">${esc(a.company)} · ${esc(a.location || '')} ${esc(a.country || '')}</p>
+      ${a.external ? '<p><span class="chip gold">External — confirm on source site</span></p>' : ''}
       <p class="source-line">Applied ${fmtDate(a.created_at)} · Source: ${esc(a.source_name)} ·
       <span class="deadline">Deadline: ${fmtDate(a.deadline_at)}</span>
       ${a.unread ? ` · <strong>${a.unread} new message(s)</strong>` : ''}</p>
