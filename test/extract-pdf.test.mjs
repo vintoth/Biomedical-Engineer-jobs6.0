@@ -91,6 +91,75 @@ test('ATS resume is a real PDF and complete profile scores 90+', () => {
   assert.match(extractResumeText(pdf, 'ats.pdf', 'application/pdf'), /VINOTH KUMAR/);
 });
 
+test('LibreOffice-style subset-font PDF decodes via ToUnicode CMaps', async () => {
+  const zlib = await import('node:zlib');
+  // Synthetic subset fonts: strings hold glyph codes, not ASCII (like
+  // LibreOffice Writer). F1: bfchar, F2: bfrange (array + digit range),
+  // F3: 2-byte codes. No real person's data.
+  const subset = (texts, { twoByte = false, style = 'bfchar', digitRange = false } = {}) => {
+    const chars = [...new Set(texts.join(''))].filter(c => !(digitRange && /\d/.test(c)));
+    const codeOf = new Map(chars.map((c, i) => [c, i + 1]));
+    const pad = n => n.toString(16).toUpperCase().padStart(twoByte ? 4 : 2, '0');
+    const dst = c => c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
+    let body;
+    if (style === 'bfrange') {
+      body = `1 beginbfrange\n<${pad(1)}> <${pad(chars.length)}> [${chars.map(c => `<${dst(c)}>`).join(' ')}]\nendbfrange`;
+      if (digitRange) body += '\n1 beginbfrange\n<F0> <F9> <0030>\nendbfrange';
+    } else {
+      body = `${chars.length} beginbfchar\n` +
+        chars.map(c => `<${pad(codeOf.get(c))}> <${dst(c)}>`).join('\n') + '\nendbfchar';
+    }
+    const cmap = '/CIDInit/ProcSet findresource begin\n12 dict begin\nbegincmap\n' +
+      `1 begincodespacerange\n<${pad(0)}> <${twoByte ? 'FFFF' : 'FF'}>\nendcodespacerange\n${body}\nendcmap\nend\nend`;
+    const encode = text => [...text].map(c =>
+      digitRange && /\d/.test(c) ? (0xf0 + Number(c)).toString(16).toUpperCase()
+        : pad(codeOf.get(c))).join('');
+    return { cmap, encode };
+  };
+  const f1 = subset(['ARUN K', 'EDUCATION', 'WORK EXPERIENCE']);
+  const f2 = subset(['Biomedical Engineer', 'BE Biomedical Engineering, XYZ College 2022',
+    'Field Service', 'Engineer, City Hospital', 'ventilator, dialysis, calibration'],
+    { style: 'bfrange', digitRange: true });
+  const f3 = subset(['SKILLS'], { twoByte: true });
+  const line = (y, font, size, hex) => `BT\n41 ${y} Td /${font} ${size} Tf<${hex}>Tj\nET`;
+  const content = [
+    line(728, 'F1', 24, f1.encode('ARUN K')),
+    line(712, 'F2', 10, f2.encode('Biomedical Engineer')),
+    line(690, 'F1', 14, f1.encode('EDUCATION')),
+    line(675, 'F2', 10, f2.encode('BE Biomedical Engineering, XYZ College 2022')),
+    line(650, 'F1', 14, f1.encode('WORK EXPERIENCE')),
+    `BT\n41 635 Td /F2 10 Tf[<${f2.encode('Field Service')}>-250<${f2.encode('Engineer, City Hospital')}>]TJ\nET`,
+    line(610, 'F3', 14, f3.encode('SKIL')), // heading split across BT blocks, same y
+    line(610, 'F3', 14, f3.encode('LS')),
+    line(595, 'F2', 10, f2.encode('ventilator, dialysis, calibration')),
+  ].join('\n');
+  const streamObj = (n, dict, text) =>
+    `${n} 0 obj\n<<${dict}/Filter/FlateDecode>>\nstream\n${zlib.deflateSync(text).toString('latin1')}\nendstream\nendobj`;
+  const fontObj = (n, name, tu) =>
+    `${n} 0 obj\n<</BaseFont/AAAAAA+${name}/FirstChar 0/LastChar 255/Subtype/TrueType/ToUnicode ${tu} 0 R/Type/Font>>\nendobj`;
+  const pdf = Buffer.from([
+    '%PDF-1.7',
+    '1 0 obj\n<</Contents 2 0 R /Resources 3 0 R /Type/Page>>\nendobj',
+    streamObj(2, '', content),
+    '3 0 obj\n<</Font<</F1 4 0 R /F2 6 0 R /F3 8 0 R >>/ProcSet[/PDF/Text]>>\nendobj',
+    fontObj(4, 'Serif-Bold', 5), streamObj(5, '', f1.cmap),
+    fontObj(6, 'Serif', 7), streamObj(7, '', f2.cmap),
+    fontObj(8, 'Serif-Italic', 9), streamObj(9, '', f3.cmap),
+    '%%EOF',
+  ].join('\n'), 'latin1');
+  const text = extractResumeText(pdf, 'resume.pdf', 'application/pdf');
+  assert.match(text, /ARUN K/);
+  assert.match(text, /EDUCATION/);
+  assert.match(text, /SKILLS/);
+  const f = parseResumeFields(text);
+  assert.equal(f.full_name, 'Arun K');
+  assert.equal(f.headline, 'Biomedical Engineer');
+  assert.match(f.education, /XYZ College 2022/);
+  assert.match(f.experience, /Field Service Engineer, City Hospital/);
+  assert.match(f.skills, /ventilator/);
+  assert.match(f.skills, /dialysis/);
+});
+
 test('experience parsing + bucket filtering', () => {
   assert.equal(parseExperience({ qualification: 'BE, 2+ years experience' }).experience_label, '2+ years');
   assert.equal(parseExperience({ description: 'Requires 3-5 years experience in ICU.' }).experience_label, '3-5 years');
