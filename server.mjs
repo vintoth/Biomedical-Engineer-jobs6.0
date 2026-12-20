@@ -628,16 +628,16 @@ async function api(req, res, url) {
       });
     }
     const recentVisitors = await db.query(
-      `SELECT pv.created_at, pv.path, u.name, u.email FROM page_views pv
-       LEFT JOIN users u ON u.id = pv.user_id ORDER BY pv.created_at DESC LIMIT 50`);
+      `SELECT pv.created_at, pv.path, pr.full_name AS name, u.email FROM page_views pv
+       LEFT JOIN users u ON u.id = pv.user_id LEFT JOIN profiles pr ON pr.user_id = u.id ORDER BY pv.created_at DESC LIMIT 50`);
     const recentLogins = await db.query(
-      `SELECT s.created_at, u.name, u.email, u.role FROM sessions s
-       JOIN users u ON u.id = s.user_id ORDER BY s.created_at DESC LIMIT 50`);
+      `SELECT s.created_at, pr.full_name AS name, u.email, u.role FROM sessions s
+       JOIN users u ON u.id = s.user_id LEFT JOIN profiles pr ON pr.user_id = u.id ORDER BY s.created_at DESC LIMIT 50`);
     const recentSignups = await db.query(
-      `SELECT created_at, name, email, role FROM users ORDER BY created_at DESC LIMIT 50`);
+      `SELECT u.created_at, pr.full_name AS name, u.email, u.role FROM users u LEFT JOIN profiles pr ON pr.user_id = u.id ORDER BY u.created_at DESC LIMIT 50`);
     const recentApplications = await db.query(
-      `SELECT a.created_at, a.status, u.name, u.email, j.title, j.company
-       FROM applications a JOIN users u ON u.id = a.candidate_id
+      `SELECT a.created_at, a.status, pr.full_name AS name, u.email, j.title, j.company
+       FROM applications a JOIN users u ON u.id = a.candidate_id LEFT JOIN profiles pr ON pr.user_id = u.id
        JOIN jobs j ON j.id = a.job_id ORDER BY a.created_at DESC LIMIT 50`);
     return sendJson(res, 200, {
       recent: { visitors: recentVisitors, logins: recentLogins, signups: recentSignups, applications: recentApplications },
