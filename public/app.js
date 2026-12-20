@@ -769,7 +769,6 @@ async function pageProfile() {
     `<label for="${name}">${label}</label><textarea id="${name}" name="${name}" placeholder="${esc(hint)}">${esc(value)}</textarea>`;
   app.innerHTML = `<h1>My profile</h1>
   ${profileDisplay(p, { email: me.email, phone: p.phone, edit: true, resume: true })}
-  <div class="layout"><div>${profileSidebar()}</div>
   <div id="profileEditArea" hidden>
     <section class="card">
       <h2>Photo & resume</h2>
@@ -823,7 +822,7 @@ async function pageProfile() {
          <a class="btn secondary" href="/api/profile/ats-resume">Download ATS resume (PDF)</a></p>
       <div id="atsPreview"></div>
     </section>
-  </div></div>`;
+  </div>`;
 
   document.getElementById('editProfileBtn')?.addEventListener('click', () => {
     const area = document.getElementById('profileEditArea');
