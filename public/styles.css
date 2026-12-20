@@ -258,3 +258,17 @@ pre.resume{white-space:pre-wrap;background:#f8fafc;border:1px solid var(--line);
 .insta-promo-handle{display:inline-block;font-size:13px;font-weight:750;margin:2px 0 12px;overflow-wrap:anywhere}
 .insta-promo-button{display:block;width:100%;font-size:13px;padding:9px 10px;background:#168b45;border-color:#168b45}
 .insta-promo-button:hover{background:#116f37}
+
+
+/* Biomedical Learning Hub — Instagram-inspired profile card */
+.blh-profile-card{position:relative;overflow:hidden;margin:16px 0 18px;padding:0 18px 20px;text-align:center;background:#080b12;color:#f8fafc;border:1px solid #273244;border-radius:18px;box-shadow:0 12px 30px rgba(2,6,23,.18)}
+.blh-profile-cover{height:76px;margin:0 -18px;background:radial-gradient(ellipse at 50% 100%,rgba(14,165,233,.26),transparent 68%),linear-gradient(135deg,#101827,#05070c 65%,#102033)}
+.blh-profile-logo{display:block;width:132px;height:132px;object-fit:cover;border-radius:50%;border:4px solid #f8fafc;outline:2px solid #0ea5e9;margin:-52px auto 12px;background:#05070c;box-shadow:0 5px 24px rgba(14,165,233,.22)}
+.blh-profile-copy{max-width:340px;margin:0 auto}
+.blh-eyebrow{margin:0 0 5px;color:#67e8f9;font-size:10px;font-weight:800;letter-spacing:2.1px}
+.blh-profile-copy h2{margin:0;color:#fff;font-size:20px;font-weight:750;letter-spacing:.2px;line-height:1.25}
+.blh-handle{margin:5px 0 12px;color:#aab7c8;font-size:13px;font-weight:600}
+.blh-bio{margin:0 auto 16px;color:#d6deea;font-size:12px;line-height:1.75;letter-spacing:.15px}
+.blh-follow-btn{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 22px;border-radius:999px;background:linear-gradient(100deg,#0ea5e9,#2563eb);color:#fff!important;font-size:13px;font-weight:750;letter-spacing:.25px;text-decoration:none!important;box-shadow:0 5px 16px rgba(14,165,233,.22)}
+.blh-follow-btn:hover{filter:brightness(1.08);transform:translateY(-1px)}
+@media(max-width:700px){.blh-profile-logo{width:124px;height:124px}.blh-profile-copy h2{font-size:19px}}
