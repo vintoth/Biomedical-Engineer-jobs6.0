@@ -256,6 +256,13 @@ const DEFAULT_FEEDS = [
   // free public API (link back required; source name shown on each job).
   ...['medtronic', 'ge-healthcare', 'abbott', 'baxter', 'danaher', 'qiagen',
       'illumina', 'globus-medical', 'solventum',
+      // Added 2026-12-20 (verified live feeds with relevant roles):
+      // Fujifilm (imaging service), Agilent (India field service),
+      // Sysmex (field service/clinical applications), Johnson & Johnson
+      // MedTech (Gulf clinical specialists), DaVita (dialysis/biomed),
+      // Zeiss (microscopy/medical), Medline (medical supplies/devices).
+      'fujifilm', 'agilent-technologies', 'sysmex', 'johnson-johnson',
+      'davita', 'zeiss', 'medline',
       'cleveland-clinic', 'mayo-clinic'].map(slug => ({
     name: 'Jobs Every Hour', kind: 'jobseveryhour',
     url: `https://jobseveryhour.com/api/v1/companies/${slug}.json`,
@@ -270,7 +277,15 @@ const DEFAULT_FEEDS = [
     url: `https://devglobaljobs.com/api/v1/jobs?limit=100&search=${encodeURIComponent(q)}`,
   })),
   // (Arbeitnow's free API was verified 2026-12-20 but had 0 biomedical-
-  // relevant titles in its first 600 jobs, so it is not a default feed.)
+  // relevant titles in its first 600 jobs, so it is not a default feed.
+  // Fresenius Medical Care, Nipro, Nikkiso, Philips, Siemens Healthineers,
+  // BD, Stryker, Boston Scientific, Edwards, Zimmer Biomet, Olympus,
+  // Canon Medical, Dräger, Getinge, B. Braun, Terumo, Asahi Kasei,
+  // Thermo Fisher, Roche, bioMérieux and Mindray were also checked
+  // 2026-12-20: no Jobs Every Hour feed and no usable public
+  // SmartRecruiters/Greenhouse/Lever/Ashby board found, so they cannot be
+  // added without a partner/API arrangement. Fresenius Kabi has a feed
+  // but 0 relevant titles; Hitachi's feed is mostly non-medical.)
 ];
 // Only biomedical-relevant roles are imported from broad company feeds.
 const RELEVANT_TITLE = /\b(biomedical|clinical engineer|clinical specialist|clinical support|field service|service engineer|customer support engineer|medical device|medical equipment|healthcare technolog|imaging engineer|equipment (engineer|technician|specialist)|application specialist|maintenance engineer|quality engineer|manufacturing engineer|validation engineer|regulatory (affairs )?(engineer|specialist)|product specialist|systems engineer|hardware engineer|r&d engineer|design engineer|process engineer|test engineer|supplier quality|sterilization|dialysis|ventilator|ultrasound|radiology|endoscopy|surgical (technologist|technician)|biomed|htm|clinical applications)\b/i;
