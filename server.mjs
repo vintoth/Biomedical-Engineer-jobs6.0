@@ -598,6 +598,19 @@ async function api(req, res, url) {
     return true;
   };
 
+  // Enforce authentication on the server, not just in the browser UI.
+  // Only account creation/sign-in/recovery, session bootstrap, health,
+  // anonymous visit counting and secret-protected scheduled imports are public.
+  const publicApiPaths = new Set([
+    '/api/health', '/api/me', '/api/track',
+    '/api/auth/register', '/api/auth/login', '/api/auth/logout',
+    '/api/auth/verify', '/api/auth/forgot', '/api/auth/reset',
+    '/api/admin/scan', '/api/admin/import-jobs',
+  ]);
+  if (!user && !publicApiPaths.has(p)) {
+    return fail(res, 401, 'Please sign in with your email and password to continue.');
+  }
+
   if (p === '/api/health') return sendJson(res, 200, { ok: true, db: db.kind, time: now() });
   const adminEmails = (process.env.ADMIN_EMAILS || 'vinothvinoth34474@gmail.com')
     .split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
@@ -1351,40 +1364,43 @@ async function jobStats() {
 // Homepage HTML with crawlable fallback content (h1, description, latest
 // job links) inside #app; the SPA replaces it as soon as it loads.
 async function homepageHtml(req) {
+  // Never place job titles, employers or listing details in the public HTML shell.
+  // The SPA sends signed-out visitors to the sign-in page before showing portal data.
   const base = baseUrl(req);
   let html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   html = html.replace('</head>',
-    `<link rel="canonical" href="${base}/">\n<meta property="og:url" content="${base}/">\n` +
-    `<meta property="og:image" content="${base}/og-image.png">\n` +
-    `<meta name="twitter:image" content="${base}/og-image.png">\n</head>`);
-  let latest = [];
-  try {
-    latest = await db.query(
-      "SELECT id,title,company,location,country FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 20");
-  } catch { /* DB hiccup: still serve the shell */ }
-  const fallbackJobs = latest.length
-    ? latest.map(j => `<article class="card job-card">
-        <h3><a href="/jobs/${escHtml(j.id)}">${escHtml(j.title)}</a></h3>
-        <p class="job-meta"><strong>${escHtml(j.company)}</strong> · ${escHtml(j.location || '')}${j.country ? ', ' + escHtml(j.country) : ''}</p>
-      </article>`).join('\\n')
-    : '<p class="muted">No open jobs are available right now. Please check again soon.</p>';
+    `<link rel="canonical" href="${base}/">\\n<meta property="og:url" content="${base}/">\\n` +
+    `<meta property="og:image" content="${base}/og-image.png">\\n` +
+    `<meta name="twitter:image" content="${base}/og-image.png">\\n</head>`);
   const fallback = `<section class="hero">
-    <h1>Biomedical Engineering Jobs in India, Gulf &amp; Worldwide</h1>
-    <p>Find biomedical engineer, clinical engineering, medical equipment and field
-    service jobs in India, Gulf countries (UAE, Saudi Arabia, Qatar, Kuwait, Oman,
-    Bahrain) and worldwide. Create a free profile, upload your resume, see your
-    match percentage for every job and apply.</p>
-    <p><a class="btn" href="/jobs">Browse latest jobs</a>
-    <a class="btn secondary" href="/#/signup">Create free profile</a></p>
-  </section>
-  <section><h2>Latest biomedical jobs</h2>
-  <div class="grid2">${fallbackJobs}</div>
-  <p><a href="/jobs">See all jobs</a> · <a href="/companies">Companies hiring</a></p></section>`;
+    <h1>Sign in to Biomedical Job Portal</h1>
+    <p>Sign in with your email and password, or create a free account to access biomedical engineering jobs, profiles and applications.</p>
+    <p><a class="btn" href="/#/signin">Sign in</a>
+    <a class="btn secondary" href="/#/signup">Create free account</a></p>
+  </section>`;
   return html.replace('<p class="loading">Loading…</p>', fallback);
 }
 
 async function serveStatic(req, res, url) {
   const base = baseUrl(req);
+
+  // Public files required to render the sign-in / registration screens.
+  // All content pages (including SEO job URLs and company pages) require a session.
+  const isPublicAsset = /\\.(?:css|js|svg|png|jpe?g|webp|ico|webmanifest|txt)$/i.test(url.pathname);
+  const isAppShell = url.pathname === '/' || url.pathname === '/index.html';
+  if (!isPublicAsset && !isAppShell) {
+    const signedIn = await currentUser(req);
+    if (!signedIn) {
+      const target = url.pathname === '/jobs' || url.pathname === '/jobs/'
+        ? '#/jobs'
+        : (url.pathname.match(/^\\/jobs\\/([0-9a-f-]{36})\\/?$/)
+          ? '#/job/' + url.pathname.match(/^\\/jobs\\/([0-9a-f-]{36})\\/?$/)[1]
+          : '#/jobs');
+      res.writeHead(302, { Location: '/#/signin?next=' + encodeURIComponent(target), 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+  }
+
   if (url.pathname === '/robots.txt') {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
     return res.end(robotsTxt(base));
