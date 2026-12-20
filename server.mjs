@@ -899,9 +899,33 @@ async function api(req, res, url) {
     const id = uid();
     await db.run('INSERT INTO applications (id,job_id,candidate_id,status,cover_note,snapshot,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',
       [id, job.id, user.id, 'pending', clean(b.cover_note, 3000), snapshot, now(), now()]);
+    // Email the employer who posted this job on the portal, so they see the
+    // application in their inbox as well as in the portal. External jobs
+    // have no portal employer; receipt there is on the original website.
+    let employerEmailSent = false;
+    if (!job.external && job.employer_id) {
+      try {
+        const employer = await one(db, 'SELECT email FROM users WHERE id=?', [job.employer_id]);
+        if (employer?.email) {
+          const snap = JSON.parse(snapshot);
+          const mail = await sendEmail(employer.email,
+            `New application: ${job.title} — ${snap.full_name || 'Candidate'}`,
+            `A candidate just applied to your job on Biomedical Job Portal.\n\n` +
+            `Job: ${job.title} at ${job.company}\n` +
+            `Candidate: ${snap.full_name || ''}\n` +
+            (snap.headline ? `Headline: ${snap.headline}\n` : '') +
+            `Email: ${snap.email}\n` +
+            (snap.phone ? `Phone: ${snap.phone}\n` : '') +
+            (snap.skills ? `Skills: ${snap.skills}\n` : '') +
+            (clean(b.cover_note, 3000) ? `\nCover note:\n${clean(b.cover_note, 3000)}\n` : '') +
+            `\nView the full profile and resume in your employer dashboard:\n${APP_URL}/#/employer/applications\n`);
+          employerEmailSent = !!mail.delivered;
+        }
+      } catch (e) { console.log(`[employer application email failed] job ${job.id}: ${e.message}`); }
+    }
     return sendJson(res, 201, {
       application: await one(db, 'SELECT * FROM applications WHERE id=?', [id]),
-      already_applied: false, ...confirmation,
+      already_applied: false, employer_email_sent: employerEmailSent, ...confirmation,
     });
   }
   if (p === '/api/my/applications' && method === 'GET') {
