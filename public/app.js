@@ -247,14 +247,6 @@ function renderTopActions() {
     location.hash = '#/'; toast('Signed out.');
   });
 }
-function instagramSidebarCard() {
-  return `<section class="card profile-card" style="text-align:left;padding:16px">
-    <h3 style="margin:0 0 4px;font-size:16px;">Biomedical Learning Hub</h3>
-    <p class="small muted" style="margin:0 0 8px;">For more biomedical-related videos or job inquiries, please follow this page.</p>
-    <p style="margin:0 0 10px;"><a href="https://www.instagram.com/biomedicallearninghub" target="_blank" rel="noopener noreferrer" style="color:var(--blue);font-weight:600;">@biomedicallearninghub</a></p>
-    <a class="btn secondary block small-btn" href="https://www.instagram.com/biomedicallearninghub" target="_blank" rel="noopener noreferrer">Instagram Profile Link</a>
-  </section>`;
-}
 function profileSidebar(counts) {
   if (!me) return `<aside class="sidebar"><section class="card profile-card">
     <div class="profile-cover"></div>
@@ -263,7 +255,7 @@ function profileSidebar(counts) {
     <p class="headline">Sign in to see your resume match %, saved jobs and applications.</p>
     <a class="btn" href="#/signup">Create free account</a>
     <p class="small muted">Candidates and employers (hospitals, companies, clinics) can register.</p>
-  </section>${instagramSidebarCard()}</aside>`;
+  </section></aside>`;
   if (me.role === 'employer') return `<aside class="sidebar"><section class="card profile-card">
     <div class="profile-cover"></div>
     <div class="profile-photo">${myCompany?.logo_file_id ? `<img src="/api/files/${myCompany.logo_file_id}" alt="">` : esc(initials(myCompany?.name, me.email))}</div>
@@ -271,7 +263,7 @@ function profileSidebar(counts) {
     <p class="headline">${esc(myCompany?.industry || 'Employer account')}</p>
     <p><a class="btn secondary small-btn" href="#/employer">Company & applicants</a></p>
     <p><a class="btn small-btn" href="#/post-job">Post a job</a></p>
-  </section>${instagramSidebarCard()}</aside>`;
+  </section></aside>`;
   const p = myProfile || {};
   return `<aside class="sidebar"><section class="card profile-card">
     <div class="profile-cover"></div>
@@ -285,7 +277,7 @@ function profileSidebar(counts) {
     </div>` : ''}
     <p style="margin-top:12px"><a class="btn secondary small-btn" href="#/profile">View / edit profile</a></p>
     ${onboardingChecklist(p)}
-  </section>${instagramSidebarCard()}</aside>`;
+  </section></aside>`;
 }
 
 function onboardingChecklist(p) {
@@ -365,4 +357,15 @@ function filterBar(f = {}, countries = [], locations = []) {
     </select>
     <select name="country" aria-label="Country">
       <option value="All">All countries</option>
-      ${countries.map(c => { con
+      ${countries.map(c => { const n = c.name || c; return `<option value="${esc(n)}" ${f.country === n ? 'selected' : ''}>${esc(n)}${c.count ? ` (${c.count})` : ''}</option>`; }).join('')}
+    </select>
+    <select name="location" aria-label="Location">
+      <option value="All">${f.country && f.country !== 'All' ? 'All locations' : 'Choose country first'}</option>
+      ${locations.map(l => `<option value="${esc(l.name)}" ${f.location === l.name ? 'selected' : ''}>${esc(l.name)} (${l.count})</option>`).join('')}
+    </select>
+    <select name="category" aria-label="Category">
+      <option value="All">All categories</option>
+      ${CATEGORIES.map(c => `<option ${f.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+    </select>
+    ${experienceSelect(f)}
+    <select name="type" aria-label="Job typ
