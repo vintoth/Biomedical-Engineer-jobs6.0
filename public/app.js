@@ -418,7 +418,20 @@ async function pageHome() {
   const sort = me?.role === 'candidate' ? 'match' : 'new';
   const loadHomeJobs = async (f = savedFilters(), page = 1) => {
     saveFilters(f);
-    const { jobs, total, countries, locations, last_scan, stats } = await fetchJobs({ sort, limit: 30, offset: (page - 1) * 30, ...f });
+    let data;
+    try {
+      data = await fetchJobs({ sort, limit: 30, offset: (page - 1) * 30, ...f });
+    } catch (err) {
+      const list = document.getElementById('jobList');
+      if (list) {
+        list.innerHTML = `<section class="card"><h3>Jobs could not be loaded</h3>
+          <p class="muted">${esc(err.message || 'Please check your connection and try again.')}</p>
+          <button class="btn" type="button" id="retryHomeJobs">Try again</button></section>`;
+        document.getElementById('retryHomeJobs')?.addEventListener('click', () => loadHomeJobs(f, page));
+      }
+      return;
+    }
+    const { jobs = [], total, countries = [], locations = [], last_scan, stats } = data || {};
     const hc = document.getElementById('heroCounts');
     if (hc && stats) {
       hc.innerHTML = `<strong>${stats.india}</strong> India · <strong>${stats.gulf}</strong> Gulf · ` +
@@ -1269,7 +1282,13 @@ async function route() {
   }
 }
 window.addEventListener('hashchange', route);
-loadMe().then(route);
+// Render the public homepage immediately; authentication/profile checks run
+// in parallel so a slow account lookup cannot leave visitors on "Loading jobs…".
+route();
+loadMe().then(route).catch((err) => {
+  console.error('Account bootstrap failed:', err);
+  if (!location.hash || location.hash === '#/') route();
+});
 
 // Installable app (PWA): register service worker + install button for every visitor.
 if ('serviceWorker' in navigator) {
