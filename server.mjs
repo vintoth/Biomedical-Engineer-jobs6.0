@@ -70,7 +70,7 @@ async function sendEmail(to, subject, text) {
       headers: { 'api-key': brevoKey, 'Content-Type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text }),
     });
-    if (!r.ok) throw new Error(`Email provider error ${r.status}`);
+    if (!r.ok) { console.error('Brevo email error', r.status, (await r.text()).slice(0,300)); return { delivered: false }; }
     return { delivered: true };
   }
   const key = process.env.RESEND_API_KEY;
@@ -83,7 +83,7 @@ async function sendEmail(to, subject, text) {
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ from: process.env.EMAIL_FROM || 'Biomedical Job Portal <onboarding@resend.dev>', to, subject, text }),
   });
-  if (!r.ok) throw new Error(`Email provider error ${r.status}`);
+  if (!r.ok) { console.error('Resend email error', r.status, (await r.text()).slice(0,300)); return { delivered: false }; }
   return { delivered: true };
 }
 
