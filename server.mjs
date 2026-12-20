@@ -923,9 +923,29 @@ async function api(req, res, url) {
         }
       } catch (e) { console.log(`[employer application email failed] job ${job.id}: ${e.message}`); }
     }
+    // Confirmation email to the candidate with a track-your-application link.
+    let candidateEmailSent = false;
+    try {
+      const snap = JSON.parse(snapshot);
+      const mail = await sendEmail(user.email,
+        job.external
+          ? `Application saved: ${job.title} at ${job.company} — one more step`
+          : `Your application is submitted: ${job.title} at ${job.company}`,
+        `Hi ${snap.full_name || 'there'},\n\n` +
+        (job.external
+          ? `Your application for ${job.title} at ${job.company} is saved in your Applied jobs.\n` +
+            `This job came from ${job.source_name || 'another website'}, so please also submit on the ` +
+            `original website to finish applying:\n${job.source_url || ''}\n`
+          : `Your application is submitted ✓\n\n${job.title} at ${job.company}\n` +
+            `The employer can now view your profile and resume on Biomedical Job Portal.\n`) +
+        `\nTrack your application here:\n${APP_URL}/#/dashboard\n\n` +
+        `We will notify you when the employer replies or your status changes.\n`);
+      candidateEmailSent = !!mail.delivered;
+    } catch (e) { console.log(`[candidate application email failed] job ${job.id}: ${e.message}`); }
     return sendJson(res, 201, {
       application: await one(db, 'SELECT * FROM applications WHERE id=?', [id]),
-      already_applied: false, employer_email_sent: employerEmailSent, ...confirmation,
+      already_applied: false, employer_email_sent: employerEmailSent,
+      candidate_email_sent: candidateEmailSent, ...confirmation,
     });
   }
   if (p === '/api/my/applications' && method === 'GET') {
@@ -959,10 +979,22 @@ async function api(req, res, url) {
     const allowed = ['pending', 'in_process', 'replied', 'shortlisted', 'rejected', 'hired'];
     if (!allowed.includes(b.status)) return fail(res, 400, 'Invalid status.');
     const app = await one(db,
-      `SELECT a.* FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=? AND j.employer_id=?`,
+      `SELECT a.*, j.title, j.company, u.email AS candidate_email
+       FROM applications a JOIN jobs j ON j.id=a.job_id JOIN users u ON u.id=a.candidate_id
+       WHERE a.id=? AND j.employer_id=?`,
       [statusMatch[1], user.id]);
     if (!app) return fail(res, 404, 'Application not found for your jobs.');
     await db.run('UPDATE applications SET status=?, updated_at=? WHERE id=?', [b.status, now(), app.id]);
+    if (app.status !== b.status && app.candidate_email) {
+      const label = { pending: 'Submitted', in_process: 'In process', replied: 'Employer replied',
+        shortlisted: 'Shortlisted ✓', rejected: 'Not selected', hired: 'Hired 🎉' }[b.status] || b.status;
+      try {
+        await sendEmail(app.candidate_email,
+          `Application update: ${label} — ${app.title} at ${app.company}`,
+          `Your application status changed.\n\n${app.title} at ${app.company}\nNew status: ${label}\n\n` +
+          `Track your application here:\n${APP_URL}/#/dashboard\n`);
+      } catch (e) { console.log(`[status email failed] application ${app.id}: ${e.message}`); }
+    }
     return sendJson(res, 200, { ok: true });
   }
   if (p === '/api/messages' && method === 'GET') {
