@@ -1198,7 +1198,13 @@ async function route() {
   const seg = pathPart.split('/').filter(Boolean);
   app.innerHTML = loadingHtml('Loading…'); armLoadingHint();
   try {
-    if (seg.length === 0) return await pageHome();
+    if (seg.length === 0) {
+      // Restore the signed-in landing experience: candidates return to their dashboard,
+      // employers return to their workspace, and visitors keep the public homepage.
+      if (me?.role === 'candidate') return await pageDashboard();
+      if (me?.role === 'employer') return await pageEmployer();
+      return await pageHome();
+    }
     if (seg[0] === 'jobs') return await pageJobs(params);
     if (seg[0] === 'job' && seg[1] && seg[2] === 'apply') return await pageApply(seg[1]);
     if (seg[0] === 'job' && seg[1]) return await pageJobDetail(seg[1]);
