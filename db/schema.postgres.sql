@@ -8,20 +8,20 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('candidate','employer','admin')),
   email_verified INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),
-  expires_at INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  expires_at BIGINT NOT NULL,
+  created_at BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS auth_tokens (
   token TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),
   purpose TEXT NOT NULL CHECK (purpose IN ('verify','reset')),
-  expires_at INTEGER NOT NULL,
-  used_at INTEGER
+  expires_at BIGINT NOT NULL,
+  used_at BIGINT
 );
 CREATE TABLE IF NOT EXISTS profiles (
   user_id TEXT PRIMARY KEY REFERENCES users(id),
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS profiles (
   resume_name TEXT DEFAULT '',
   profile_public INTEGER NOT NULL DEFAULT 0,
   share_with_employers INTEGER NOT NULL DEFAULT 1,
-  updated_at INTEGER NOT NULL
+  updated_at BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS companies (
   user_id TEXT PRIMARY KEY REFERENCES users(id),
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS companies (
   website TEXT DEFAULT '',
   about TEXT DEFAULT '',
   logo_file_id TEXT,
-  updated_at INTEGER NOT NULL
+  updated_at BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY,
@@ -60,9 +60,9 @@ CREATE TABLE IF NOT EXISTS files (
   kind TEXT NOT NULL,
   filename TEXT NOT NULL,
   mime TEXT NOT NULL,
-  size INTEGER NOT NULL,
+  size BIGINT NOT NULL,
   data_base64 TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
@@ -83,10 +83,10 @@ CREATE TABLE IF NOT EXISTS jobs (
   external INTEGER NOT NULL DEFAULT 0,
   is_sample INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'open',
-  posted_at INTEGER NOT NULL,
-  deadline_at INTEGER,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  posted_at BIGINT NOT NULL,
+  deadline_at BIGINT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS applications (
   id TEXT PRIMARY KEY,
@@ -95,8 +95,8 @@ CREATE TABLE IF NOT EXISTS applications (
   status TEXT NOT NULL DEFAULT 'pending',
   cover_note TEXT DEFAULT '',
   snapshot TEXT DEFAULT '',
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
   UNIQUE (job_id, candidate_id)
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -105,13 +105,13 @@ CREATE TABLE IF NOT EXISTS messages (
   from_user_id TEXT NOT NULL REFERENCES users(id),
   to_user_id TEXT NOT NULL REFERENCES users(id),
   body TEXT NOT NULL,
-  read_at INTEGER,
-  created_at INTEGER NOT NULL
+  read_at BIGINT,
+  created_at BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS saved_jobs (
   user_id TEXT NOT NULL REFERENCES users(id),
   job_id TEXT NOT NULL REFERENCES jobs(id),
-  created_at INTEGER NOT NULL,
+  created_at BIGINT NOT NULL,
   PRIMARY KEY (user_id, job_id)
 );
 CREATE TABLE IF NOT EXISTS job_alerts (
@@ -122,12 +122,12 @@ CREATE TABLE IF NOT EXISTS job_alerts (
   country TEXT DEFAULT '',
   category TEXT DEFAULT '',
   frequency TEXT NOT NULL DEFAULT 'daily',
-  created_at INTEGER NOT NULL
+  created_at BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS scan_runs (
   id TEXT PRIMARY KEY,
-  started_at INTEGER NOT NULL,
-  finished_at INTEGER,
+  started_at BIGINT NOT NULL,
+  finished_at BIGINT,
   sources TEXT DEFAULT '',
   found INTEGER NOT NULL DEFAULT 0,
   added INTEGER NOT NULL DEFAULT 0,
