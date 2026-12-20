@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { openDb, one } from './lib/db.mjs';
 import { extractResumeText, parseResumeFields } from './lib/extract.mjs';
 import { matchPercent, atsScore, buildAtsResume } from './lib/match.mjs';
+import { parseExperience, experienceMatches } from './lib/experience.mjs';
+import { buildAtsResumePdf } from './lib/pdf.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -175,6 +177,7 @@ function jobView(job, profile, extra = {}) {
   const m = profile ? matchPercent(profile, job) : null;
   return {
     ...job,
+    ...parseExperience(job),
     external: !!job.external, is_sample: !!job.is_sample,
     match_percent: m ? m.percent : null,
     matched_skills: m ? m.matched : [],
@@ -641,12 +644,18 @@ async function api(req, res, url) {
   if (p === '/api/profile/ats-resume' && method === 'GET') {
     if (!requireRole('candidate')) return;
     const profile = await ensureProfile(user.id);
-    const text = buildAtsResume(profile, user.email);
+    if (url.searchParams.get('format') === 'text') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(buildAtsResume(profile, user.email));
+    }
+    const pdf = buildAtsResumePdf(profile, user.email);
+    const safeName = (profile.full_name || 'resume').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'resume';
     res.writeHead(200, {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Content-Disposition': 'attachment; filename="resume-ats-friendly.txt"',
+      'Content-Type': 'application/pdf',
+      'Content-Length': pdf.length,
+      'Content-Disposition': `attachment; filename="${safeName}-ATS-Resume.pdf"`,
     });
-    return res.end(text);
+    return res.end(pdf);
   }
   const candidateMatch = p.match(/^\/api\/candidates\/([0-9a-f-]{36})$/);
   if (candidateMatch && method === 'GET') {
@@ -734,6 +743,7 @@ async function api(req, res, url) {
     const category = clean(url.searchParams.get('category'), 100);
     const type = clean(url.searchParams.get('type'), 50);
     const bucket = clean(url.searchParams.get('bucket'), 20); // today | previous | all
+    const experience = clean(url.searchParams.get('experience'), 20); // fresher | 1-3 | 3-5 | 5+
     const sort = clean(url.searchParams.get('sort'), 20);
     let rows = await db.query("SELECT * FROM jobs WHERE status='open' ORDER BY posted_at DESC LIMIT 500");
     const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
@@ -742,6 +752,7 @@ async function api(req, res, url) {
       if (country && country !== 'All' && j.country !== country) return false;
       if (category && category !== 'All' && j.category !== category) return false;
       if (type && type !== 'All' && j.job_type !== type) return false;
+      if (!experienceMatches(parseExperience(j), experience)) return false;
       if (bucket === 'today' && j.posted_at < startOfToday.getTime()) return false;
       if (bucket === 'previous' && j.posted_at >= startOfToday.getTime()) return false;
       if (q) {

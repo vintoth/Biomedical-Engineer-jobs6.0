@@ -74,11 +74,14 @@ test('full candidate + employer flow with persistence', async () => {
 
   // resume upload (TXT) -> auto-extraction
   const resume = [
-    'Vinoth Kumar', 'vinoth@example.com', '+91 98765 43210',
-    'Education', 'BE Biomedical Engineering, Anna University, 2022',
-    'Experience', 'Biomedical Engineer, City Hospital, 2022-2025. Maintained 150+ devices across 3 hospitals.',
+    'VINOTH KUMAR', 'Biomedical Engineer',
+    'Chennai, India | +91 98765 43210 | vinoth@example.com',
+    'Educational Qualification', 'BE Biomedical Engineering',
+    'ABC College of Engineering, Anna University, Chennai (2018-2022)',
+    'Work Experience', 'Biomedical Engineer, City Hospital, Chennai (2022 - Present)',
+    'Maintained 150+ devices across 3 hospitals.',
     'Internship', 'Intern, MedTech Service Centre, 6 months',
-    'Skills', 'ventilator, patient monitor, calibration, preventive maintenance, ecg, infusion pump',
+    'Technical Skills', 'ventilator, patient monitor, calibration, preventive maintenance, ecg, infusion pump',
   ].join('\n');
   r = await cand('/api/profile/resume', { method: 'POST', body: {
     filename: 'resume.txt', mime: 'text/plain',
@@ -86,7 +89,9 @@ test('full candidate + employer flow with persistence', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.data.extracted, true);
   assert.equal(r.data.fields.full_name, 'Vinoth Kumar');
-  assert.match(r.data.fields.education, /Anna University/);
+  assert.equal(r.data.fields.headline, 'Biomedical Engineer');
+  assert.match(r.data.fields.education, /ABC College of Engineering/);
+  assert.match(r.data.fields.experience, /City Hospital/);
   assert.match(r.data.fields.skills, /ventilator/);
 
   // save profile from extracted fields
@@ -103,10 +108,21 @@ test('full candidate + employer flow with persistence', async () => {
   assert.equal(r.status, 200);
   assert.ok(r.data.ats.score >= 80, `ATS estimate should be high, got ${r.data.ats.score}`);
 
-  // ATS resume download contains real details only
+  // ATS resume download is a real PDF; text preview contains real details
   r = await cand('/api/profile/ats-resume');
+  assert.equal(r.status, 200);
+  assert.match(String(r.data).slice(0, 20), /%PDF-/);
+  r = await cand('/api/profile/ats-resume?format=text');
   assert.match(r.data, /VINOTH KUMAR/);
   assert.match(r.data, /ventilator/);
+  assert.ok(r.data.includes('WORK EXPERIENCE') && r.data.includes('EDUCATION'));
+
+  // filters: country + category + experience via API
+  r = await anon('/api/jobs?country=India&category=Biomedical%20Engineer');
+  assert.ok(r.data.jobs.length >= 1 && r.data.jobs.every(j => j.country === 'India'));
+  assert.ok(r.data.jobs.every(j => 'experience_label' in j));
+  r = await anon('/api/jobs?experience=5%2B');
+  assert.ok(r.data.jobs.every(j => j.experience_min >= 5 || j.experience_max === null && j.experience_min >= 3));
 
   // match % present on job cards
   r = await cand('/api/jobs?region=India');

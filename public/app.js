@@ -55,6 +55,7 @@ function jobCard(job) {
         ${job.is_sample ? '<span class="chip gold">SAMPLE</span>' : ''}
         <span class="chip">${esc(job.region)}</span>
         <span class="chip grey">${esc(job.category)}</span>
+        <span class="chip grey" title="Experience required">Exp: ${esc(job.experience_label || 'Not stated')}</span>
         <h3><a href="#/job/${job.id}">${esc(job.title)}</a></h3>
         <div class="job-meta"><strong>${esc(job.company)}</strong> · ${esc(job.location)}${job.country ? ', ' + esc(job.country) : ''} · ${esc(job.job_type)}</div>
         ${job.salary ? `<div class="job-meta">💰 ${esc(job.salary)}</div>` : ''}
@@ -180,6 +181,42 @@ function profileSidebar(counts) {
 // ---------------- pages: home + job search ----------------
 const CATEGORIES = ['Biomedical Engineer', 'Field Service', 'Medical Equipment', 'Clinical Support',
   'Research', 'Manufacturing & QA', 'Healthcare Technology'];
+const EXPERIENCE_OPTIONS = [
+  ['', 'All experience'], ['fresher', 'Fresher (0-1 years)'],
+  ['1-3', '1-3 years'], ['3-5', '3-5 years'], ['5+', '5+ years'],
+];
+function experienceSelect(f = {}) {
+  return `<select name="experience" aria-label="Experience">
+      ${EXPERIENCE_OPTIONS.map(([v, label]) =>
+        `<option value="${v}" ${f.experience === v ? 'selected' : ''}>${label}</option>`).join('')}
+    </select>`;
+}
+// Prominent Country / Category / Experience filters for home + dashboard.
+// Changing any select calls onChange(filters) immediately (no submit needed).
+function quickFilterBar(f = {}, countries = []) {
+  return `<form class="quick-filters" aria-label="Filter jobs">
+    <div><label>🌍 Country</label>
+      <select name="country" aria-label="Country">
+        <option value="">All countries</option>
+        ${countries.map(c => `<option ${f.country === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+      </select></div>
+    <div><label>🩺 Category</label>
+      <select name="category" aria-label="Category">
+        <option value="">All categories</option>
+        ${CATEGORIES.map(c => `<option ${f.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+      </select></div>
+    <div><label>💼 Experience</label>${experienceSelect(f)}</div>
+  </form>`;
+}
+function bindQuickFilters(root, onChange) {
+  const form = root.querySelector('.quick-filters');
+  if (!form) return;
+  form.addEventListener('submit', e => e.preventDefault());
+  form.addEventListener('change', () => {
+    const fd = new FormData(form);
+    onChange(Object.fromEntries([...fd.entries()].filter(([, v]) => v)));
+  });
+}
 function filterBar(f = {}, countries = []) {
   return `<form class="filters" id="filterForm" aria-label="Job filters">
     <input name="q" type="search" placeholder="Job title, skill, company…" value="${esc(f.q || '')}" aria-label="Search keywords">
@@ -194,6 +231,7 @@ function filterBar(f = {}, countries = []) {
       <option value="All">All categories</option>
       ${CATEGORIES.map(c => `<option ${f.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
     </select>
+    ${experienceSelect(f)}
     <select name="type" aria-label="Job type">
       ${['All', 'Full-time', 'Part-time', 'Contract', 'Internship'].map(t => `<option value="${t}" ${f.type === t ? 'selected' : ''}>${t === 'All' ? 'All types' : t}</option>`).join('')}
     </select>
@@ -222,7 +260,8 @@ async function pageHome() {
       </form>
     </section>
     <div class="layout"><div id="side">${profileSidebar()}</div>
-      <section><h2>Latest biomedical jobs</h2><div id="jobList"><p class="loading">Loading jobs…</p></div></section>
+      <section><h2>Latest biomedical jobs</h2><div id="homeFilters"></div>
+      <div id="jobList"><p class="loading">Loading jobs…</p></div></section>
     </div>`;
   document.getElementById('heroSearch').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -230,12 +269,23 @@ async function pageHome() {
     const q = [fd.get('q'), fd.get('where')].filter(Boolean).join(' ');
     location.hash = '#/jobs?q=' + encodeURIComponent(q);
   });
-  const { jobs, last_scan } = await fetchJobs({ sort: me?.role === 'candidate' ? 'match' : 'new' });
-  document.getElementById('jobList').innerHTML =
-    (last_scan ? `<p class="small muted">Job sources last scanned: ${fmtDate(last_scan.finished_at || last_scan.started_at)} (scan runs twice a day when configured).</p>` : '') +
-    '<div id="latestJobs"></div>';
-  renderPaged(document.getElementById('latestJobs'), jobs, jobCard,
-    '<section class="card"><h3>No jobs yet</h3><p class="muted">No listings right now. Employers can post a job, and the twice-daily scan adds feed listings when configured.</p></section>');
+  const sort = me?.role === 'candidate' ? 'match' : 'new';
+  const loadHomeJobs = async (f = {}) => {
+    const { jobs, countries, last_scan } = await fetchJobs({ sort, ...f });
+    const box = document.getElementById('homeFilters');
+    if (box && !box.innerHTML) {
+      box.innerHTML = quickFilterBar(f, countries);
+      bindQuickFilters(box, loadHomeJobs);
+    }
+    const list = document.getElementById('jobList');
+    if (!list) return;
+    list.innerHTML =
+      (last_scan ? `<p class="small muted">Job sources last scanned: ${fmtDate(last_scan.finished_at || last_scan.started_at)} (scan runs twice a day when configured). ${jobs.length} job(s) shown.</p>` : '') +
+      '<div id="latestJobs"></div>';
+    renderPaged(document.getElementById('latestJobs'), jobs, jobCard,
+      '<section class="card"><h3>No matching jobs</h3><p class="muted">Try another country, category or experience — or clear the filters to see all jobs.</p></section>');
+  };
+  await loadHomeJobs();
 }
 async function pageJobs(params) {
   const f = Object.fromEntries(params.entries());
@@ -273,6 +323,7 @@ async function pageJobDetail(id) {
       <dt>Posted date</dt><dd>${fmtDate(job.posted_at)}</dd>
       <dt>Application deadline</dt><dd class="deadline">${fmtDate(job.deadline_at)}</dd>
       <dt>Job type</dt><dd>${esc(job.job_type)}</dd>
+      <dt>Experience</dt><dd>${esc(job.experience_label || 'Not stated')}</dd>
       ${job.salary ? `<dt>Salary</dt><dd>${esc(job.salary)}</dd>` : ''}
       ${job.qualification ? `<dt>Qualification</dt><dd>${esc(job.qualification)}</dd>` : ''}
       ${job.keywords ? `<dt>Keywords</dt><dd>${job.keywords.split(',').map(k => `<span class="chip">${esc(k.trim())}</span>`).join('')}</dd>` : ''}
@@ -473,14 +524,15 @@ async function pageDashboard() {
         </section>
       </div>
       <div>
+        <div id="dashFilters">${quickFilterBar({}, today.countries || [])}</div>
         <div class="dash-tabs" role="tablist" aria-label="Dashboard job lists">
-          <button type="button" class="dash-tab active" data-dash-tab="today" role="tab">Today's (${today.jobs.length})</button>
-          <button type="button" class="dash-tab" data-dash-tab="previous" role="tab">Previous (${previous.jobs.length})</button>
+          <button type="button" class="dash-tab active" data-dash-tab="today" role="tab" id="tabToday">Today's (${today.jobs.length})</button>
+          <button type="button" class="dash-tab" data-dash-tab="previous" role="tab" id="tabPrevious">Previous (${previous.jobs.length})</button>
           <button type="button" class="dash-tab" data-dash-tab="applied" role="tab">Applied (${mine.counts.total})</button>
         </div>
         <div class="columns3 dash-columns">
-          ${col('today', `Today's jobs (${today.jobs.length})`, '<div id="dashToday"></div>')}
-          ${col('previous', `Previous jobs (${previous.jobs.length})`, '<div id="dashPrevious"></div>')}
+          ${col('today', `<span id="headToday">Today's jobs (${today.jobs.length})</span>`, '<div id="dashToday"></div>')}
+          ${col('previous', `<span id="headPrevious">Previous jobs (${previous.jobs.length})</span>`, '<div id="dashPrevious"></div>')}
           ${col('applied', `Applied jobs (${mine.counts.total})`, `<section class="card"><div class="stat-row">
               <div><b>${mine.counts.total}</b><span>Applied</span></div>
               <div><b>${mine.counts.pending}</b><span>Pending</span></div>
@@ -490,10 +542,24 @@ async function pageDashboard() {
         </div>
       </div>
     </div>`;
-  renderPaged(document.getElementById('dashToday'), today.jobs, jobCard,
-    '<section class="card"><p class="muted">No new jobs posted today yet. The scan runs twice a day when configured.</p></section>');
-  renderPaged(document.getElementById('dashPrevious'), previous.jobs, jobCard,
-    '<section class="card"><p class="muted">No previous jobs.</p></section>');
+  const renderDashJobs = (t, pr) => {
+    document.getElementById('tabToday').textContent = `Today's (${t.length})`;
+    document.getElementById('tabPrevious').textContent = `Previous (${pr.length})`;
+    document.getElementById('headToday').textContent = `Today's jobs (${t.length})`;
+    document.getElementById('headPrevious').textContent = `Previous jobs (${pr.length})`;
+    renderPaged(document.getElementById('dashToday'), t, jobCard,
+      '<section class="card"><p class="muted">No matching jobs posted today. Try clearing the country / category / experience filters.</p></section>');
+    renderPaged(document.getElementById('dashPrevious'), pr, jobCard,
+      '<section class="card"><p class="muted">No matching previous jobs. Try clearing the filters.</p></section>');
+  };
+  renderDashJobs(today.jobs, previous.jobs);
+  bindQuickFilters(document.getElementById('dashFilters'), async (f) => {
+    const [t, pr] = await Promise.all([
+      fetchJobs({ bucket: 'today', sort: 'match', ...f }),
+      fetchJobs({ bucket: 'previous', sort: 'match', ...f }),
+    ]);
+    renderDashJobs(t.jobs, pr.jobs);
+  });
   renderPaged(document.getElementById('dashApplied'), mine.applications, appliedCard,
     '<section class="card"><p class="muted">No applications yet. Find a job and apply — it will appear here with its status.</p></section>');
   app.querySelectorAll('[data-dash-tab]').forEach(btn => btn.addEventListener('click', () => {
@@ -512,6 +578,41 @@ async function pageDashboard() {
   }));
 }
 
+// LinkedIn-familiar professional profile display (original design/branding).
+// Shows exactly the details the candidate entered; empty sections are hidden.
+function profileDisplay(p, opts = {}) {
+  const section = (title, body) => body && String(body).trim()
+    ? `<section class="card profile-section"><h2>${title}</h2>${body}</section>` : '';
+  const text = (v) => `<p style="white-space:pre-wrap">${esc(v)}</p>`;
+  const contact = [p.location, opts.email || p.email, opts.phone ?? p.phone]
+    .filter(Boolean).map(esc).join(' · ');
+  const skills = String(p.skills || '').split(',').map(x => x.trim()).filter(Boolean);
+  return `<div class="profile-display">
+    <section class="card profile-hero-card">
+      <div class="profile-banner"></div>
+      <div class="profile-hero-body">
+        <div class="profile-photo-lg">${p.photo_file_id
+          ? `<img src="/api/files/${p.photo_file_id}" alt="Profile photo">`
+          : esc(initials(p.full_name, opts.email || p.email))}</div>
+        <div class="profile-hero-text">
+          <h1>${esc(p.full_name || 'Your name')}</h1>
+          ${p.headline ? `<p class="profile-headline">${esc(p.headline)}</p>` : ''}
+          ${contact ? `<p class="profile-contact">${contact}</p>` : ''}
+        </div>
+        ${opts.edit ? '<button class="btn secondary small-btn" id="editProfileBtn" type="button">✎ Edit profile</button>' : ''}
+        ${opts.resume && p.resume_file_id
+          ? `<a class="btn secondary small-btn" href="/api/files/${p.resume_file_id}" target="_blank" rel="noopener">View resume</a>` : ''}
+      </div>
+    </section>
+    ${section('About', p.about ? text(p.about) : '')}
+    ${section('Experience', p.experience ? text(p.experience) : '')}
+    ${section('Education', p.education ? text(p.education) : '')}
+    ${section('Internships & training', p.internships ? text(p.internships) : '')}
+    ${section('Skills', skills.length
+      ? `<p class="skill-chips">${skills.map(x => `<span class="chip">${esc(x)}</span>`).join('')}</p>` : '')}
+  </div>`;
+}
+
 // ---------------- candidate profile + ATS ----------------
 async function pageProfile() {
   if (!me) { location.hash = '#/signin?next=' + encodeURIComponent('#/profile'); return; }
@@ -523,8 +624,9 @@ async function pageProfile() {
   const area = (name, label, value, hint = '') =>
     `<label for="${name}">${label}</label><textarea id="${name}" name="${name}" placeholder="${esc(hint)}">${esc(value)}</textarea>`;
   app.innerHTML = `<h1>My profile</h1>
+  ${profileDisplay(p, { email: me.email, phone: p.phone, edit: true, resume: true })}
   <div class="layout"><div>${profileSidebar()}</div>
-  <div>
+  <div id="profileEditArea">
     <section class="card">
       <h2>Photo & resume</h2>
       <div class="form-row">
@@ -541,8 +643,7 @@ async function pageProfile() {
       </div>
       <div id="uploadResult"></div>
     </section>
-    <form id="profileForm" class="card">
-      <h2>Professional details</h2>
+    <form id="profileForm" class="card"><h2 id="profileFormTitle">Edit details</h2>
       <div class="form-row">
         ${field('full_name', 'Full name', p.full_name, 'required')}
         ${field('headline', 'Headline', p.headline, 'placeholder="Biomedical Engineer — Field Service"')}
@@ -575,11 +676,15 @@ async function pageProfile() {
           <span><strong>${esc(i.label)}</strong> (${i.points}/${i.max})${i.ok ? '' : `<br><span class="muted small">${esc(i.tip)}</span>`}</span></li>`).join('')}
       </ul>
       <p><button class="btn" id="atsGenerate">Generate ATS-friendly resume</button>
-         <a class="btn secondary" href="/api/profile/ats-resume">Download ATS resume</a></p>
+         <a class="btn secondary" href="/api/profile/ats-resume">Download ATS resume (PDF)</a></p>
       <div id="atsPreview"></div>
     </section>
   </div></div>`;
 
+  document.getElementById('editProfileBtn')?.addEventListener('click', () => {
+    document.getElementById('profileEditArea')?.scrollIntoView({ behavior: 'smooth' });
+    document.getElementById('full_name')?.focus({ preventScroll: true });
+  });
   document.getElementById('photoInput').addEventListener('change', async (e) => {
     const file = e.target.files[0]; if (!file) return;
     try {
@@ -596,11 +701,15 @@ async function pageProfile() {
       const r = await api('/api/profile/resume', { method: 'POST', body: {
         filename: file.name, mime: file.type || 'text/plain', dataBase64: await fileToBase64(file) } });
       if (r.fields) {
+        // Fill every extracted field (education, experience, headline, ...)
+        // so the user reviews the resume values before saving. Nothing is
+        // saved until they tap Save profile.
         const form = document.getElementById('profileForm');
+        let filled = 0;
         for (const [k, v] of Object.entries(r.fields)) {
-          if (v && form.elements[k] && !form.elements[k].value) form.elements[k].value = v;
-          else if (v && form.elements[k] && (k === 'skills' || k === 'keywords')) form.elements[k].value = v;
+          if (v && form.elements[k]) { form.elements[k].value = v; filled++; }
         }
+        if (filled) toast(`Resume details filled (${filled} fields) — please review and save.`);
       }
       box.innerHTML = `<div class="${r.extracted ? 'success-box' : 'notice'}">${esc(r.message)}</div>`;
     } catch (err) { box.innerHTML = `<div class="error-box">${esc(err.message)}</div>`; }
@@ -618,7 +727,7 @@ async function pageProfile() {
     } catch (err) { toast(err.message); }
   });
   document.getElementById('atsGenerate').addEventListener('click', async () => {
-    const text = await (await fetch('/api/profile/ats-resume')).text();
+    const text = await (await fetch('/api/profile/ats-resume?format=text')).text();
     document.getElementById('atsPreview').innerHTML =
       `<h3>Your ATS-friendly resume (from your real details only)</h3><pre class="resume">${esc(text)}</pre>
        <p class="small muted">Review it, then download and use it for applications. Nothing was invented — add missing details in your profile above to raise the score.</p>`;
@@ -733,20 +842,7 @@ async function pagePostJob() {
 async function pageCandidate(id) {
   try {
     const { profile: p } = await api('/api/candidates/' + id);
-    app.innerHTML = `<div class="layout"><div>
-      <section class="card profile-card"><div class="profile-cover"></div>
-        <div class="profile-photo">${p.photo_file_id ? `<img src="/api/files/${p.photo_file_id}" alt="">` : esc(initials(p.full_name, p.email))}</div>
-        <h2>${esc(p.full_name || 'Candidate')}</h2><p class="headline">${esc(p.headline || '')}</p>
-        <p class="small muted">${esc(p.location || '')}${p.email ? `<br>${esc(p.email)}` : ''}${p.phone ? `<br>${esc(p.phone)}` : ''}</p>
-        ${p.resume_file_id ? `<p><a class="btn secondary small-btn" href="/api/files/${p.resume_file_id}" target="_blank" rel="noopener">View resume</a></p>` : ''}
-      </section></div>
-      <div>
-        ${p.about ? `<section class="card"><h2>About</h2><p style="white-space:pre-wrap">${esc(p.about)}</p></section>` : ''}
-        ${p.experience ? `<section class="card"><h2>Experience</h2><p style="white-space:pre-wrap">${esc(p.experience)}</p></section>` : ''}
-        ${p.internships ? `<section class="card"><h2>Internships & training</h2><p style="white-space:pre-wrap">${esc(p.internships)}</p></section>` : ''}
-        ${p.education ? `<section class="card"><h2>Education</h2><p style="white-space:pre-wrap">${esc(p.education)}</p></section>` : ''}
-        ${p.skills ? `<section class="card"><h2>Skills</h2><p>${p.skills.split(',').map(s => `<span class="chip">${esc(s.trim())}</span>`).join('')}</p></section>` : ''}
-      </div></div>`;
+    app.innerHTML = profileDisplay(p, { resume: true });
   } catch (err) {
     app.innerHTML = `<section class="card"><h1>Profile unavailable</h1><p>${esc(err.message)}</p></section>`;
   }
