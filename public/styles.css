@@ -131,3 +131,48 @@ pre.resume{white-space:pre-wrap;background:#f8fafc;border:1px solid var(--line);
   .kv{grid-template-columns:1fr}
   .hero{padding:24px 18px}
 }
+
+/* job description snippet + show more + dashboard tabs */
+.job-desc{color:var(--muted);font-size:14px;margin:8px 0 0;display:-webkit-box;
+  -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.show-more-btn{margin:4px 0 18px}
+.dash-tabs{display:none}
+
+/* compact mobile: short cards, one dashboard column at a time */
+@media (max-width:900px){
+  main{padding:12px 10px 40px}
+  .topbar{padding:8px 10px;gap:8px}
+  .brand{font-size:16px}
+  .hero{padding:18px 14px;border-radius:16px;margin-bottom:12px}
+  .hero h1{font-size:24px}
+  .hero p{font-size:14px;margin-bottom:12px}
+  .searchbar{padding:6px}
+  .searchbar input{padding:10px}
+  .card{padding:12px;margin-bottom:10px;border-radius:12px}
+  .profile-card{padding:0 0 12px}
+  .profile-cover{height:40px}
+  .profile-photo{width:64px;height:64px;margin-top:-32px;font-size:24px}
+  h1{font-size:22px}
+  h2{font-size:18px}
+  .job-card{padding:11px 12px}
+  .job-card h3{font-size:16px;line-height:1.3;margin:3px 0 1px}
+  .job-meta{font-size:13px}
+  .job-desc,.matched-skills{display:none}
+  .source-line{font-size:12px;margin:6px 0 0}
+  .chip{font-size:11px;padding:1px 8px}
+  .match-badge{font-size:12px;padding:4px 8px;border-radius:8px}
+  .job-actions{flex-wrap:nowrap;margin-top:9px;gap:7px}
+  .job-actions .btn{flex:1;padding:8px 6px;font-size:14px;white-space:nowrap}
+  .job-actions .btn.ghost{flex:0 0 auto}
+  .job-actions .chip{align-self:center}
+  .filters{gap:6px}
+  .filters select,.filters input{flex:1 1 44%;padding:9px}
+  .dash-tabs{display:flex;gap:6px;margin-bottom:10px;position:sticky;top:52px;z-index:40;
+    background:var(--bg);padding:6px 0}
+  .dash-tab{flex:1;border:1px solid var(--line);background:#fff;color:var(--ink);
+    border-radius:999px;padding:9px 4px;font-weight:700;font-size:13.5px}
+  .dash-tab.active{background:var(--blue);color:#fff;border-color:var(--blue)}
+  .dash-columns .dash-col{display:none}
+  .dash-columns .dash-col.dash-active{display:block}
+  .dash-columns .dash-col>h2{display:none}
+}

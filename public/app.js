@@ -64,7 +64,8 @@ function jobCard(job) {
     <p class="source-line">Source: <strong>${esc(job.source_name)}</strong> ·
       Posted: ${fmtDate(job.posted_at)}${isToday(job.posted_at) ? ' (today)' : ''} ·
       <span class="deadline">Deadline: ${fmtDate(job.deadline_at)}</span></p>
-    ${job.matched_skills?.length ? `<div>${job.matched_skills.slice(0, 6).map(s => `<span class="chip green">${esc(s)}</span>`).join('')}</div>` : ''}
+    ${job.description ? `<p class="job-desc">${esc(String(job.description).replace(/\s+/g, ' ').slice(0, 180))}${String(job.description).length > 180 ? '…' : ''}</p>` : ''}
+    ${job.matched_skills?.length ? `<div class="matched-skills">${job.matched_skills.slice(0, 6).map(s => `<span class="chip green">${esc(s)}</span>`).join('')}</div>` : ''}
     <div class="job-actions">
       ${job.external && job.source_url
         ? `<a class="btn" href="${esc(job.source_url)}" target="_blank" rel="noopener noreferrer">Apply Link ↗</a>`
@@ -84,6 +85,31 @@ function bindSaveButtons(root = app) {
     } catch (e) { toast(e.message); }
   }));
 }
+
+const PAGE_SIZE = 10;
+function renderPaged(el, items, renderItem = jobCard, emptyHtml = '') {
+  if (!el) return;
+  if (!items.length) { el.innerHTML = emptyHtml; return; }
+  let shown = 0;
+  el.innerHTML = '<div class="paged-items"></div>';
+  const box = el.querySelector('.paged-items');
+  const moreBtn = document.createElement('button');
+  moreBtn.className = 'btn secondary block show-more-btn';
+  moreBtn.type = 'button';
+  const draw = () => {
+    const next = items.slice(shown, shown + PAGE_SIZE);
+    box.insertAdjacentHTML('beforeend', next.map(renderItem).join(''));
+    shown += next.length;
+    bindSaveButtons(box);
+    if (shown < items.length) {
+      moreBtn.textContent = `Show more jobs (${items.length - shown} more)`;
+      el.appendChild(moreBtn);
+    } else moreBtn.remove();
+  };
+  moreBtn.addEventListener('click', draw);
+  draw();
+}
+
 async function loadMe() {
   try { me = (await api('/api/me')).user; } catch { me = null; }
   if (me?.role === 'candidate') {
@@ -207,9 +233,9 @@ async function pageHome() {
   const { jobs, last_scan } = await fetchJobs({ sort: me?.role === 'candidate' ? 'match' : 'new' });
   document.getElementById('jobList').innerHTML =
     (last_scan ? `<p class="small muted">Job sources last scanned: ${fmtDate(last_scan.finished_at || last_scan.started_at)} (scan runs twice a day when configured).</p>` : '') +
-    (jobs.length ? jobs.slice(0, 20).map(jobCard).join('')
-      : '<section class="card"><h3>No jobs yet</h3><p class="muted">No listings right now. Employers can post a job, and the twice-daily scan adds feed listings when configured.</p></section>');
-  bindSaveButtons();
+    '<div id="latestJobs"></div>';
+  renderPaged(document.getElementById('latestJobs'), jobs, jobCard,
+    '<section class="card"><h3>No jobs yet</h3><p class="muted">No listings right now. Employers can post a job, and the twice-daily scan adds feed listings when configured.</p></section>');
 }
 async function pageJobs(params) {
   const f = Object.fromEntries(params.entries());
@@ -225,10 +251,9 @@ async function pageJobs(params) {
     location.hash = '#/jobs?' + qs.toString();
   });
   document.getElementById('results').innerHTML =
-    `<p class="muted">${data.jobs.length} job(s) found${me?.role === 'candidate' && myProfile?.resume_file_id ? ' · match % is an estimate from your resume/profile keywords' : ''}</p>` +
-    (data.jobs.length ? data.jobs.map(jobCard).join('')
-      : '<section class="card"><h3>No matching jobs</h3><p class="muted">Try a broader keyword, another country, or clear filters. Create a job alert on your dashboard to be notified.</p></section>');
-  bindSaveButtons();
+    `<p class="muted">${data.jobs.length} job(s) found${me?.role === 'candidate' && myProfile?.resume_file_id ? ' · match % is an estimate from your resume/profile keywords' : ''}</p><div id="searchJobs"></div>`;
+  renderPaged(document.getElementById('searchJobs'), data.jobs, jobCard,
+    '<section class="card"><h3>No matching jobs</h3><p class="muted">Try a broader keyword, another country, or clear filters. Create a job alert on your dashboard to be notified.</p></section>');
 }
 
 // ---------------- job detail (full screen) + apply next page ----------------
@@ -420,8 +445,8 @@ async function pageDashboard() {
     api('/api/my/applications'),
     api('/api/alerts'),
   ]);
-  const col = (title, inner) => `<section><h2>${title}</h2>${inner}</section>`;
-  const appliedHtml = mine.applications.length ? mine.applications.map(a => `
+  const col = (key, title, inner) => `<section class="dash-col" data-dash-col="${key}"><h2>${title}</h2>${inner}</section>`;
+  const appliedCard = (a) => `
     <article class="card">
       <div class="job-top"><h3 style="margin:0"><a href="#/job/${a.job_id}">${esc(a.title)}</a></h3>
       <span class="chip ${a.status === 'replied' || a.status === 'shortlisted' || a.status === 'hired' ? 'green' : a.status === 'rejected' ? 'gold' : ''}">${esc(a.status.replace('_', ' '))}</span></div>
@@ -431,8 +456,7 @@ async function pageDashboard() {
       ${a.unread ? ` · <strong>${a.unread} new message(s)</strong>` : ''}</p>
       <p><a class="btn secondary small-btn" href="#/messages">Messages</a>
       ${a.external && a.source_url ? `<a class="btn ghost small-btn" href="${esc(a.source_url)}" target="_blank" rel="noopener noreferrer">Original posting ↗</a>` : ''}</p>
-    </article>`).join('')
-    : '<section class="card"><p class="muted">No applications yet. Find a job and apply — it will appear here with its status.</p></section>';
+    </article>`;
   app.innerHTML = `<h1>My dashboard</h1>
     ${me.email_verified ? '' : '<div class="notice">Please verify your email using the link we sent you.</div>'}
     <div class="layout">
@@ -448,18 +472,36 @@ async function pageDashboard() {
           </form>
         </section>
       </div>
-      <div class="columns3">
-        ${col(`Today's jobs (${today.jobs.length})`, today.jobs.length ? today.jobs.map(jobCard).join('') : '<section class="card"><p class="muted">No new jobs posted today yet. The scan runs twice a day when configured.</p></section>')}
-        ${col(`Previous jobs (${previous.jobs.length})`, previous.jobs.length ? previous.jobs.map(jobCard).join('') : '<section class="card"><p class="muted">No previous jobs.</p></section>')}
-        ${col(`Applied jobs (${mine.counts.total})`, `<section class="card"><div class="stat-row">
-            <div><b>${mine.counts.total}</b><span>Applied</span></div>
-            <div><b>${mine.counts.pending}</b><span>Pending</span></div>
-            <div><b>${mine.counts.in_process}</b><span>In process</span></div>
-            <div><b>${mine.counts.replied}</b><span>Replied</span></div>
-          </div></section>` + appliedHtml)}
+      <div>
+        <div class="dash-tabs" role="tablist" aria-label="Dashboard job lists">
+          <button type="button" class="dash-tab active" data-dash-tab="today" role="tab">Today's (${today.jobs.length})</button>
+          <button type="button" class="dash-tab" data-dash-tab="previous" role="tab">Previous (${previous.jobs.length})</button>
+          <button type="button" class="dash-tab" data-dash-tab="applied" role="tab">Applied (${mine.counts.total})</button>
+        </div>
+        <div class="columns3 dash-columns">
+          ${col('today', `Today's jobs (${today.jobs.length})`, '<div id="dashToday"></div>')}
+          ${col('previous', `Previous jobs (${previous.jobs.length})`, '<div id="dashPrevious"></div>')}
+          ${col('applied', `Applied jobs (${mine.counts.total})`, `<section class="card"><div class="stat-row">
+              <div><b>${mine.counts.total}</b><span>Applied</span></div>
+              <div><b>${mine.counts.pending}</b><span>Pending</span></div>
+              <div><b>${mine.counts.in_process}</b><span>In process</span></div>
+              <div><b>${mine.counts.replied}</b><span>Replied</span></div>
+            </div></section><div id="dashApplied"></div>`)}
+        </div>
       </div>
     </div>`;
-  bindSaveButtons();
+  renderPaged(document.getElementById('dashToday'), today.jobs, jobCard,
+    '<section class="card"><p class="muted">No new jobs posted today yet. The scan runs twice a day when configured.</p></section>');
+  renderPaged(document.getElementById('dashPrevious'), previous.jobs, jobCard,
+    '<section class="card"><p class="muted">No previous jobs.</p></section>');
+  renderPaged(document.getElementById('dashApplied'), mine.applications, appliedCard,
+    '<section class="card"><p class="muted">No applications yet. Find a job and apply — it will appear here with its status.</p></section>');
+  app.querySelectorAll('[data-dash-tab]').forEach(btn => btn.addEventListener('click', () => {
+    app.querySelectorAll('[data-dash-tab]').forEach(b => b.classList.toggle('active', b === btn));
+    app.querySelectorAll('[data-dash-col]').forEach(c =>
+      c.classList.toggle('dash-active', c.dataset.dashCol === btn.dataset.dashTab));
+  }));
+  document.querySelector('[data-dash-col="today"]')?.classList.add('dash-active');
   document.getElementById('alertForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     await api('/api/alerts', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
@@ -726,7 +768,9 @@ async function pageCompany(id) {
     ${c.website ? `· <a href="${esc(c.website)}" target="_blank" rel="noopener noreferrer">${esc(c.website)}</a>` : ''}</p>
     <p style="white-space:pre-wrap">${esc(c.about || '')}</p></section>
     <h2>Open jobs at ${esc(c.name)}</h2>
-    ${jobs.length ? jobs.map(jobCard).join('') : '<section class="card"><p class="muted">No open jobs right now.</p></section>'}`;
+    <div id="companyJobs"></div>`;
+  renderPaged(document.getElementById('companyJobs'), jobs, jobCard,
+    '<section class="card"><p class="muted">No open jobs right now.</p></section>');
   bindSaveButtons();
 }
 async function pageMessages() {
