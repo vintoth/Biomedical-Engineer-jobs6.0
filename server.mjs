@@ -223,6 +223,7 @@ function parseRss(xml, sourceName) {
 }
 async function importJobs(list, sourceName) {
   let added = 0;
+  const newJobs = [];
   for (const j of list) {
     const title = clean(j.title, 300);
     const company = clean(j.company, 200) || sourceName;
@@ -234,18 +235,88 @@ async function importJobs(list, sourceName) {
     if (dupe) continue;
     const country = clean(j.country, 100);
     const posted = Number(j.posted_at) || Date.parse(j.posted_at) || now();
+    const jobId = uid();
     await db.run(
       `INSERT INTO jobs (id,employer_id,title,company,location,country,region,category,job_type,salary,qualification,description,keywords,source_name,source_url,external,is_sample,status,posted_at,deadline_at,created_at,updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [uid(), null, title, company, clean(j.location, 200), country,
+      [jobId, null, title, company, clean(j.location, 200), country,
        clean(j.region, 50) || regionForCountry(country), clean(j.category, 100) || 'Biomedical Engineer',
        clean(j.job_type, 50) || 'Full-time', clean(j.salary, 200), clean(j.qualification, 1000),
        clean(j.description, 6000), clean(j.keywords, 1000), clean(j.source_name, 200) || sourceName,
        sourceUrl, sourceUrl ? 1 : 0, 0, 'open', posted,
        j.deadline_at ? (Number(j.deadline_at) || Date.parse(j.deadline_at) || null) : null, now(), now()]);
     added++;
+    newJobs.push({ id: jobId, title, company, location: clean(j.location, 200),
+      country, region: clean(j.region, 50) || regionForCountry(country),
+      category: clean(j.category, 100) || 'Biomedical Engineer',
+      description: clean(j.description, 6000), keywords: clean(j.keywords, 1000),
+      qualification: clean(j.qualification, 1000) });
   }
-  return added;
+  return { added, jobs: newJobs };
+}
+
+// Job alerts: when a scan/import adds NEW jobs, notify candidate users whose
+// profile/resume match is >=75% and/or who saved a matching job alert.
+// In-website notification always; email via Resend only when configured
+// (sendEmail logs and reports not-delivered otherwise). One notification
+// per user+job ever (UNIQUE + existence check), capped per scan.
+async function notifyNewJobs(newJobs) {
+  if (!newJobs.length) return { notifications: 0, emails_sent: 0, emails_skipped: 0 };
+  const candidates = await db.query(
+    `SELECT u.id, u.email, p.* FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE u.role = 'candidate'`);
+  if (!candidates.length) return { notifications: 0, emails_sent: 0, emails_skipped: 0 };
+  const alerts = await db.query('SELECT * FROM job_alerts');
+  const alertsByUser = new Map();
+  for (const a of alerts) {
+    if (!alertsByUser.has(a.user_id)) alertsByUser.set(a.user_id, []);
+    alertsByUser.get(a.user_id).push(a);
+  }
+  const alertMatches = (a, job) => {
+    const hay = `${job.title} ${job.company} ${job.keywords || ''} ${job.category || ''}`.toLowerCase();
+    if (a.keyword && !hay.includes(String(a.keyword).toLowerCase())) return false;
+    if (a.region && a.region !== job.region) return false;
+    if (a.country && String(a.country).toLowerCase() !== String(job.country || '').toLowerCase()) return false;
+    if (a.category && String(a.category).toLowerCase() !== String(job.category || '').toLowerCase()) return false;
+    return true;
+  };
+  let notifications = 0, emailsSent = 0, emailsSkipped = 0;
+  const perUser = new Map();
+  for (const job of newJobs) {
+    for (const cand of candidates) {
+      if ((perUser.get(cand.id) || 0) >= 20) continue;
+      const m = matchPercent(cand, job);
+      const byMatch = m && m.percent >= 75;
+      const byAlert = (alertsByUser.get(cand.id) || []).some(a => alertMatches(a, job));
+      if (!byMatch && !byAlert) continue;
+      const exists = await one(db, 'SELECT id FROM notifications WHERE user_id=? AND job_id=?', [cand.id, job.id]);
+      if (exists) continue;
+      const id = uid();
+      const reason = byMatch && byAlert ? 'match+alert' : byMatch ? 'match' : 'alert';
+      await db.run(
+        'INSERT INTO notifications (id,user_id,job_id,match_percent,reason,created_at) VALUES (?,?,?,?,?,?)',
+        [id, cand.id, job.id, m ? m.percent : null, reason, now()]);
+      notifications++;
+      perUser.set(cand.id, (perUser.get(cand.id) || 0) + 1);
+      const link = `${APP_URL}/#/job/${job.id}`;
+      try {
+        const mail = await sendEmail(cand.email,
+          `New job match: ${job.title} at ${job.company}`,
+          `A new job matching your profile was just posted on Biomedical Job Portal.\n\n` +
+          `${job.title}\n${job.company} — ${job.location || ''}${job.country ? ', ' + job.country : ''}\n` +
+          (m ? `Estimated resume match: ${m.percent}%\n` : '') +
+          `\nView and apply: ${link}\n`);
+        await db.run('UPDATE notifications SET email_status=? WHERE id=?',
+          [mail.delivered ? 'sent' : 'skipped_no_email_config', id]);
+        if (mail.delivered) emailsSent++; else emailsSkipped++;
+      } catch (e) {
+        await db.run('UPDATE notifications SET email_status=? WHERE id=?', ['failed', id]);
+        emailsSkipped++;
+        console.log(`[job alert email failed] ${cand.email}: ${e.message}`);
+      }
+    }
+  }
+  return { notifications, emails_sent: emailsSent, emails_skipped: emailsSkipped };
 }
 // Built-in verified public feeds (fetched and checked 2026-12-20). These are
 // public JSON APIs published for reuse with attribution/link-back; we keep the
@@ -274,8 +345,13 @@ const DEFAULT_FEEDS = [
     url: `https://jobseveryhour.com/api/v1/companies/${slug}.json`,
   })),
   // Intuitive (da Vinci surgical robots) via SmartRecruiters public API.
-  { name: 'SmartRecruiters (Intuitive)', kind: 'smartrecruiters',
+  { name: 'SmartRecruiters (Intuitive)', kind: 'smartrecruiters', slug: 'Intuitive',
     url: 'https://api.smartrecruiters.com/v1/companies/Intuitive/postings?limit=100' },
+  // NMC Healthcare (UAE hospital group) SmartRecruiters public board,
+  // verified 2026-12-20: 5 Abu Dhabi postings, 1 relevant today; future
+  // biomedical roles there will flow in automatically.
+  { name: 'SmartRecruiters (NMC Healthcare)', kind: 'smartrecruiters', slug: 'NMCHealthcare',
+    url: 'https://api.smartrecruiters.com/v1/companies/NMCHealthcare/postings?limit=100' },
   // Dev Global Jobs free display API (attribution: source name shown).
   ...['biomedical engineer', 'clinical engineer', 'medical device',
       'medical equipment', 'field service engineer'].map(q => ({
@@ -335,12 +411,12 @@ function normalizeFeed(feed, data) {
     }));
   } else if (feed.kind === 'smartrecruiters') {
     list = (data.content || []).map(j => ({
-      title: j.name, company: j.company?.name || 'Intuitive',
+      title: j.name, company: j.company?.name || feed.slug || 'Company',
       location: j.location?.fullLocation || [j.location?.city, j.location?.country].filter(Boolean).join(', '),
       country: countryFromLocation(j.location?.fullLocation || ''),
       category: j.function?.label || 'Biomedical Engineer',
-      source_url: `https://jobs.smartrecruiters.com/Intuitive/${j.id}`,
-      source_name: 'SmartRecruiters (Intuitive)',
+      source_url: `https://jobs.smartrecruiters.com/${feed.slug || 'Intuitive'}/${j.id}`,
+      source_name: feed.name || 'SmartRecruiters',
       posted_at: Date.parse(j.releasedDate) || now(),
       keywords: 'medical device, surgical robotics, biomedical',
     }));
@@ -385,6 +461,7 @@ async function runScan() {
   ];
   await db.run('INSERT INTO scan_runs (id,started_at,sources) VALUES (?,?,?)', [runId, now(), feeds.map(f => f.url).join(', ')]);
   let found = 0, added = 0;
+  const newJobsAll = [];
   const notes = [];
   if (!feeds.length) notes.push('No feeds configured. Add feeds you are allowed to read (hospital/company career feeds, partner job APIs). We do not scrape sites against their terms.');
   for (const feed of feeds) {
@@ -399,16 +476,21 @@ async function runScan() {
         list = parseRss(text, feed.name).filter(j => RELEVANT_TITLE.test(j.title));
       }
       found += list.length;
-      const n = await importJobs(list, feed.name);
-      added += n;
-      notes.push(`${feed.name}: ${list.length} relevant, ${n} new`);
+      const r2 = await importJobs(list, feed.name);
+      added += r2.added;
+      newJobsAll.push(...r2.jobs);
+      notes.push(`${feed.name}: ${list.length} relevant, ${r2.added} new`);
     } catch (e) {
       notes.push(`${feed.name} ${feed.url}: ${e.message}`);
     }
   }
+  const alertResult = await notifyNewJobs(newJobsAll);
+  if (alertResult.notifications) {
+    notes.push(`Job alerts: ${alertResult.notifications} notifications, ${alertResult.emails_sent} emails sent, ${alertResult.emails_skipped} emails skipped (email not configured or failed)`);
+  }
   await db.run('UPDATE scan_runs SET finished_at=?, found=?, added=?, notes=? WHERE id=?',
     [now(), found, added, notes.join(' | '), runId]);
-  return { found, added, notes, sources: feeds.length };
+  return { found, added, notes, sources: feeds.length, ...alertResult };
 }
 
 // ---------------- API ----------------
@@ -863,6 +945,27 @@ async function api(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
 
+  if (p === '/api/notifications' && method === 'GET') {
+    if (!requireUser()) return;
+    const rows = await db.query(
+      `SELECT n.*, j.title, j.company, j.location, j.country, j.region
+       FROM notifications n JOIN jobs j ON j.id = n.job_id
+       WHERE n.user_id=? ORDER BY n.created_at DESC LIMIT 50`, [user.id]);
+    const unread = rows.filter(r => !r.read_at).length;
+    return sendJson(res, 200, { notifications: rows, unread });
+  }
+  if (p === '/api/notifications/read' && method === 'POST') {
+    if (!requireUser()) return;
+    const b = await readBody(req).catch(() => ({}));
+    if (b.id) {
+      await db.run('UPDATE notifications SET read_at=? WHERE id=? AND user_id=? AND read_at IS NULL',
+        [now(), clean(b.id, 100), user.id]);
+    } else {
+      await db.run('UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL', [now(), user.id]);
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+
   // ----- scheduled scan + import (protected by CRON_SECRET) -----
   const cronOk = () => {
     const secret = process.env.CRON_SECRET || '';
@@ -877,8 +980,9 @@ async function api(req, res, url) {
     if (!cronOk() && !(user && user.role === 'admin')) return fail(res, 403, 'Invalid cron secret.');
     const b = await readBody(req);
     const list = Array.isArray(b) ? b : (b.jobs || []);
-    const added = await importJobs(list, clean(b.source_name, 200) || 'Imported');
-    return sendJson(res, 200, { received: list.length, added });
+    const r2 = await importJobs(list, clean(b.source_name, 200) || 'Imported');
+    const alertResult = await notifyNewJobs(r2.jobs);
+    return sendJson(res, 200, { received: list.length, added: r2.added, ...alertResult });
   }
   if (p === '/api/scan-status' && method === 'GET') {
     const last = await one(db, 'SELECT * FROM scan_runs ORDER BY started_at DESC LIMIT 1');

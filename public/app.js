@@ -5,6 +5,7 @@ const app = document.getElementById('app');
 let me = null;          // signed-in user {id,email,role,email_verified}
 let myProfile = null;   // candidate profile cache
 let myCompany = null;
+let unreadNotifications = 0;
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -91,6 +92,10 @@ async function loadMe() {
   if (me?.role === 'employer') {
     try { myCompany = (await api('/api/company')).company; } catch { myCompany = null; }
   }
+  if (me) {
+    try { unreadNotifications = (await api('/api/notifications')).unread || 0; }
+    catch { unreadNotifications = 0; }
+  } else unreadNotifications = 0;
   renderTopActions();
 }
 function renderTopActions() {
@@ -104,6 +109,7 @@ function renderTopActions() {
   const photo = myProfile?.photo_file_id || myCompany?.logo_file_id;
   el.innerHTML = `
     ${me.role === 'employer' ? '<a class="btn small-btn" href="#/post-job">Post a job</a>' : ''}
+    <a class="btn ghost small-btn" href="#/notifications" title="Job alert notifications">🔔 Alerts${unreadNotifications ? ` (${unreadNotifications})` : ''}</a>
     <a href="#/${me.role === 'employer' ? 'employer' : 'profile'}" title="My profile">${avatarHtml(photo, name, me.email)}</a>
     <button class="btn ghost small-btn" id="logoutBtn">Sign out</button>`;
   document.getElementById('logoutBtn').addEventListener('click', async () => {
@@ -754,6 +760,28 @@ function pageStatic(kind) {
   }
 }
 
+async function pageNotifications() {
+  if (!me) { location.hash = '#/signin?next=/notifications'; return; }
+  const r = await api('/api/notifications');
+  app.innerHTML = `<section class="card"><h1>Job alert notifications</h1>
+    <p class="muted">New jobs matching your resume (75%+) or your saved job alerts appear here after each scan (8 AM &amp; 12 noon IST). Email alerts also arrive when email is configured.</p>
+    ${r.notifications.length ? r.notifications.map(n => `
+      <article class="card job-card" style="${n.read_at ? 'opacity:.75' : 'border-left:4px solid var(--blue)'}">
+        <div class="job-top"><div>
+          <h3><a href="#/job/${n.job_id}">${esc(n.title)}</a></h3>
+          <div class="job-meta"><strong>${esc(n.company)}</strong> · ${esc(n.location || '')}${n.country ? ', ' + esc(n.country) : ''} · ${esc(n.region || '')}</div>
+          <p class="source-line">${fmtDate(n.created_at)}${n.read_at ? '' : ' · <strong>New</strong>'}</p>
+        </div>
+        ${n.match_percent !== null && n.match_percent !== undefined ? `<span class="match-badge">${n.match_percent}% matched</span>` : ''}
+        </div>
+      </article>`).join('') : '<p class="muted">No notifications yet. Complete your profile and upload your resume so we can match new jobs to you.</p>'}
+    </section>`;
+  if (r.unread) {
+    await api('/api/notifications/read', { method: 'POST', body: {} }).catch(() => {});
+    unreadNotifications = 0; renderTopActions();
+  }
+}
+
 // ---------------- router ----------------
 async function route() {
   document.title = 'Biomedical Job Portal — Biomedical Engineering Jobs in India, Gulf & Worldwide';
@@ -780,6 +808,7 @@ async function route() {
     if (seg[0] === 'companies') return await pageCompanies();
     if (seg[0] === 'company' && seg[1]) return await pageCompany(seg[1]);
     if (seg[0] === 'messages') return await pageMessages();
+    if (seg[0] === 'notifications') return await pageNotifications();
     if (seg[0] === 'privacy' || seg[0] === 'terms') return pageStatic(seg[0]);
     app.innerHTML = '<section class="card"><h1>Page not found</h1><p><a href="#/">Go home</a></p></section>';
   } catch (err) {
