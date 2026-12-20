@@ -696,10 +696,14 @@ async function pageProfile() {
   document.getElementById('resumeInput').addEventListener('change', async (e) => {
     const file = e.target.files[0]; if (!file) return;
     const box = document.getElementById('uploadResult');
+    if (file.size > 5 * 1024 * 1024) {
+      box.innerHTML = '<div class="error-box">Resume file is too large (max 5 MB). Please choose a smaller PDF.</div>';
+      return;
+    }
     box.innerHTML = '<p class="muted">Reading your resume…</p>';
     try {
       const r = await api('/api/profile/resume', { method: 'POST', body: {
-        filename: file.name, mime: file.type || 'text/plain', dataBase64: await fileToBase64(file) } });
+        filename: file.name, mime: file.type || '', dataBase64: await fileToBase64(file) } });
       if (r.fields) {
         // Fill every extracted field (education, experience, headline, ...)
         // so the user reviews the resume values before saving. Nothing is

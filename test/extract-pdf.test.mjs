@@ -102,3 +102,29 @@ test('experience parsing + bucket filtering', () => {
   assert.equal(experienceMatches(parseExperience({ description: 'No figure here' }), 'fresher'), false);
   assert.equal(experienceMatches(parseExperience({ description: 'No figure here' }), ''), true);
 });
+
+test('malformed / compressed / truncated PDFs never throw', async () => {
+  const zlib = await import('node:zlib');
+  const content = 'BT /F1 12 Tf (Vinoth Kumar) Tj ET';
+  const flate = Buffer.from('%PDF-1.4\n1 0 obj<</Filter/FlateDecode>>stream\n' +
+    zlib.deflateSync(content).toString('latin1') + '\nendstream endobj %%EOF', 'latin1');
+  assert.match(extractResumeText(flate, 'r.pdf', 'application/pdf'), /Vinoth Kumar/);
+  const cases = [
+    Buffer.from('%PDF-1.7 garbage \x00\xff stream\n' + 'x'.repeat(1000) + '\nendstream'),
+    Buffer.from('%PDF-1.4\n1 0 obj<</Length 999>>stream\nBT (Vinoth) Tj'), // truncated
+    Buffer.from('%PDF-1.5\n5 0 obj<</Type/ObjStm/Filter/FlateDecode>>stream\n' +
+      zlib.deflateSync(Buffer.alloc(5000, 65)).toString('latin1') + '\nendstream endobj', 'latin1'),
+    // decompression bomb-ish: ~14 MB of content-stream text, must stay bounded
+    Buffer.from('%PDF-1.4 stream\n' +
+      zlib.deflateSync('BT ' + '(a) Tj '.repeat(2000000) + ' ET').toString('latin1') +
+      '\nendstream', 'latin1'),
+    Buffer.alloc(0),
+  ];
+  for (const b of cases) {
+    const txt = extractResumeText(b, 'Copy of Vinoth_S.pdf', 'application/octet-stream');
+    assert.equal(typeof txt, 'string');
+    if (txt) assert.equal(typeof parseResumeFields(txt).full_name, 'string');
+  }
+  // malformed DOCX also returns empty instead of throwing
+  assert.equal(extractResumeText(Buffer.from('PK\x03\x04' + 'y'.repeat(500)), 'r.docx', ''), '');
+});

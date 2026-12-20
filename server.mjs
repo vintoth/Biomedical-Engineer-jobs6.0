@@ -86,7 +86,7 @@ async function readBody(req) {
   let size = 0;
   for await (const c of req) {
     size += c.length;
-    if (size > 9 * 1024 * 1024) throw Object.assign(new Error('Request too large'), { status: 413 });
+    if (size > 9 * 1024 * 1024) throw Object.assign(new Error('File too large. Please choose a smaller file (resume max 5 MB, photo max 2 MB).'), { status: 413 });
     chunks.push(c);
   }
   if (!chunks.length) return {};
@@ -195,10 +195,24 @@ const IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp'];
 const RESUME_MIMES = ['application/pdf', 'text/plain',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'image/png', 'image/jpeg', 'image/webp'];
+const EXT_MIMES = {
+  '.pdf': 'application/pdf', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.txt': 'text/plain', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.png': 'image/png', '.webp': 'image/webp',
+};
 function decodeUpload(body, allowedMimes, maxBytes) {
   const filename = clean(body.filename, 200) || 'upload';
-  const mime = clean(body.mime, 100);
-  if (!allowedMimes.includes(mime)) throw Object.assign(new Error(`File type not allowed: ${mime || 'unknown'}`), { status: 400 });
+  let mime = clean(body.mime, 100).toLowerCase().split(';')[0].trim();
+  // Android Chrome often sends an empty or generic mime for picked files;
+  // fall back to the filename extension in that case.
+  if (!mime || mime === 'application/octet-stream' || mime === 'binary/octet-stream') {
+    mime = EXT_MIMES[path.extname(filename).toLowerCase()] || mime;
+  }
+  if (!allowedMimes.includes(mime)) {
+    throw Object.assign(new Error(
+      `File type not allowed${mime ? `: ${mime}` : ''}. Please upload a PDF, DOCX, TXT or photo (JPG/PNG) file.`),
+      { status: 400 });
+  }
   const buffer = Buffer.from(String(body.dataBase64 || ''), 'base64');
   if (!buffer.length) throw Object.assign(new Error('Empty file'), { status: 400 });
   if (buffer.length > maxBytes) throw Object.assign(new Error(`File too large (max ${Math.round(maxBytes / 1024 / 1024)} MB)`), { status: 413 });
@@ -630,8 +644,16 @@ async function api(req, res, url) {
     const up = decodeUpload(b, RESUME_MIMES, 5 * 1024 * 1024);
     await ensureProfile(user.id);
     const fileId = await saveFile(user.id, 'resume', up.filename, up.mime, up.buffer);
-    const text = extractResumeText(up.buffer, up.filename, up.mime);
-    const fields = text ? parseResumeFields(text) : null;
+    // Extraction must never fail the upload: a malformed/compressed PDF still
+    // saves, the user just fills details manually.
+    let text = '', fields = null;
+    try {
+      text = String(extractResumeText(up.buffer, up.filename, up.mime) || '');
+      fields = text ? parseResumeFields(text) : null;
+    } catch (e) {
+      console.error(`Resume extraction failed for ${up.filename}: ${e.message}`);
+      text = ''; fields = null;
+    }
     await db.run('UPDATE profiles SET resume_file_id=?, resume_name=?, resume_text=?, updated_at=? WHERE user_id=?',
       [fileId, up.filename, text.slice(0, 60000), now(), user.id]);
     return sendJson(res, 200, {

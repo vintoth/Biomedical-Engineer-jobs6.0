@@ -117,6 +117,21 @@ test('full candidate + employer flow with persistence', async () => {
   assert.match(r.data, /ventilator/);
   assert.ok(r.data.includes('WORK EXPERIENCE') && r.data.includes('EDUCATION'));
 
+  // regression: malformed PDF + Android-style generic mime must not 500 —
+  // file saves, extraction reports extracted:false
+  const malformedPdf = Buffer.concat([
+    Buffer.from('%PDF-1.7\n5 0 obj<</Type/ObjStm/Filter/FlateDecode>>stream\n'),
+    Buffer.from([0x78, 0x9c, 0x00, 0xff, 0x13, 0x37, 0xde, 0xad, 0xbe, 0xef]),
+    Buffer.from('\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF (truncated'),
+  ]);
+  r = await cand('/api/profile/resume', { method: 'POST', body: {
+    filename: 'Copy of Vinoth_S.pdf', mime: 'application/octet-stream',
+    dataBase64: malformedPdf.toString('base64') } });
+  assert.equal(r.status, 200, `malformed PDF upload should not 500, got ${r.status}: ${JSON.stringify(r.data)}`);
+  assert.equal(r.data.extracted, false);
+  assert.ok(r.data.resume_file_id, 'malformed PDF still saved');
+  assert.match(r.data.message, /Resume saved/);
+
   // filters: country + category + experience via API
   r = await anon('/api/jobs?country=India&category=Biomedical%20Engineer');
   assert.ok(r.data.jobs.length >= 1 && r.data.jobs.every(j => j.country === 'India'));
