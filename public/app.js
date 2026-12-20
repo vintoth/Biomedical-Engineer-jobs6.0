@@ -27,7 +27,11 @@ async function api(path, opts = {}) {
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `Request failed (${r.status})`);
+  if (!r.ok) {
+    const error = new Error(data.error || `Request failed (${r.status})`);
+    error.status = r.status;
+    throw error;
+  }
   return data;
 }
 function fileToBase64(file) {
@@ -213,18 +217,30 @@ function pageButtons(el, page, totalPages, onPage) {
   }));
 }
 async function loadMe() {
-  // Restore identity first, then load independent account details together.
-  // This avoids serial network waits and prevents the dashboard rendering
-  // before the candidate profile is ready.
-  try {
-    const account = await api('/api/me');
-    me = account.user || null;
-    window.__isAdmin = !!account.is_admin;
-  } catch {
-    me = null;
-    window.__isAdmin = false;
+  // Render the signed-in account only after the session check succeeds.
+  // Render's free instance can briefly return a transient error while waking;
+  // never mistake a temporary server/network failure for a signed-out user.
+  let account;
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      account = await api('/api/me');
+      lastError = null;
+      break;
+    } catch (err) {
+      lastError = err;
+      if (err.status === 401 || err.status === 403) {
+        account = { user: null, is_admin: false };
+        lastError = null;
+        break;
+      }
+      if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)));
+    }
   }
+  if (lastError) throw lastError;
 
+  me = account.user || null;
+  window.__isAdmin = !!account.is_admin;
   myProfile = null;
   myCompany = null;
   unreadNotifications = 0;
@@ -1334,11 +1350,26 @@ window.addEventListener('hashchange', route);
 // the signed-out/public view flashing briefly before the signed-in dashboard.
 app.innerHTML = loadingHtml('Restoring your profile…');
 armLoadingHint();
-loadMe().catch((err) => {
-  console.error('Account bootstrap failed:', err);
-}).finally(() => {
+loadMe().then(() => {
   accountReady = true;
   route();
+}).catch((err) => {
+  console.error('Account bootstrap failed:', err);
+  app.innerHTML = `<section class="card"><h2>Connecting to your account…</h2>
+    <p class="muted">Your login and profile have not been changed. The server may be waking up.</p>
+    <button class="btn" id="retryAccountRestore" type="button">Try again</button></section>`;
+  document.getElementById('retryAccountRestore')?.addEventListener('click', async () => {
+    app.innerHTML = loadingHtml('Restoring your profile…');
+    try {
+      await loadMe();
+      accountReady = true;
+      route();
+    } catch (retryError) {
+      console.error('Account restore retry failed:', retryError);
+      app.innerHTML = `<section class="card"><h2>Still connecting…</h2><p class="muted">Please try again in a moment. Your account data is safe.</p><button class="btn" id="retryAccountRestore" type="button">Try again</button></section>`;
+      document.getElementById('retryAccountRestore')?.addEventListener('click', () => location.reload());
+    }
+  });
 });
 
 // Installable app (PWA): register the worker and provide a helpful fallback
