@@ -1392,7 +1392,7 @@ async function serveStatic(req, res, url) {
   if (!isPublicAsset && !isAppShell) {
     const signedIn = await currentUser(req);
     if (!signedIn) {
-      const cleanPath = url.pathname.replace(/\\/$/, '');
+      const cleanPath = url.pathname.endsWith('/') ? url.pathname.slice(0, -1) : url.pathname;
       const jobId = cleanPath.startsWith('/jobs/') ? cleanPath.slice('/jobs/'.length) : '';
       const target = cleanPath === '/jobs' ? '#/jobs'
         : (/^[0-9a-f-]{36}$/i.test(jobId) ? '#/job/' + jobId : '#/jobs');
