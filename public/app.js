@@ -433,15 +433,19 @@ async function pageApply(id) {
       const appliedDate = fmtDate(r.application?.created_at || Date.now());
       app.innerHTML = `<section class="card success-screen">
         <div class="success-tick" aria-hidden="true">✓</div>
-        <h1>${r.already_applied ? 'Already applied ✓' : 'Application submitted ✓'}</h1>
+        <h1>${r.already_applied ? 'Already applied ✓'
+          : r.external ? 'Saved ✓ — one more step'
+          : 'Application submitted ✓'}</h1>
         <p><strong>${esc(r.job_title || job.title)}</strong> at <strong>${esc(r.company || job.company)}</strong></p>
         <p class="muted">Applied on ${appliedDate} · Status: ${statusChip(r.application || { status: 'pending' })}</p>
         <div class="${r.employer_visible ? 'success-box' : 'notice'}">
           ${r.employer_visible
             ? '✅ <strong>Employer can now view your profile</strong> and resume on this portal. ' +
               'If they reply, it will appear in your Messages and Applied jobs status.'
-            : '📌 <strong>Saved in your Applied jobs.</strong> Final submission happens on the ' +
-              'original website — employer confirmation comes from them, not this portal.'}
+            : '📌 <strong>Not yet received by the employer.</strong> This job came from ' +
+              `${esc(r.source_name || 'another website')}, so your details are only saved here for tracking. ` +
+              'Tap the button below, submit on the original website, and their confirmation ' +
+              'screen/email is the proof they received it.'}
         </div>
         <p>
           ${r.external && r.source_url ? `<a class="btn" href="${esc(r.source_url)}" target="_blank" rel="noopener noreferrer">Finish on ${esc(r.source_name)} ↗</a> ` : ''}
