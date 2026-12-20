@@ -878,6 +878,7 @@ async function api(req, res, url) {
     const type = clean(url.searchParams.get('type'), 50);
     const bucket = clean(url.searchParams.get('bucket'), 20); // today | previous | all
     const experience = clean(url.searchParams.get('experience'), 20); // fresher | 1-3 | 3-5 | 5+
+    const location = clean(url.searchParams.get('location'), 150);
     const sort = clean(url.searchParams.get('sort'), 20);
     const limit = Math.min(2000, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 2000));
     const offset = Math.max(0, parseInt(url.searchParams.get('offset'), 10) || 0);
@@ -886,6 +887,7 @@ async function api(req, res, url) {
     rows = rows.filter(j => {
       if (region && region !== 'All' && j.region !== region) return false;
       if (country && country !== 'All' && j.country !== country) return false;
+      if (location && location !== 'All' && !(j.location || '').toLowerCase().includes(location.toLowerCase())) return false;
       if (category && category !== 'All' && j.category !== category) return false;
       if (type && type !== 'All' && j.job_type !== type) return false;
       if (!experienceMatches(parseExperience(j), experience)) return false;
@@ -896,6 +898,13 @@ async function api(req, res, url) {
         if (!q.split(/\s+/).every(w => hay.includes(w))) return false;
       }
       return true;
+    });
+    // Hide exact duplicates (same title + company + location), keep newest.
+    const seenJobs = new Set();
+    rows = rows.filter(j => {
+      const k = [j.title, j.company, j.location].map(v => String(v || '').trim().toLowerCase()).join('|');
+      if (seenJobs.has(k)) return false;
+      seenJobs.add(k); return true;
     });
     const profile = user && user.role === 'candidate' ? await getProfile(user.id) : null;
     let saved = new Set(), applied = new Set();
@@ -912,10 +921,24 @@ async function api(req, res, url) {
       views.sort((a, b) => regionRank(a.region) - regionRank(b.region)
         || (b.posted_at || 0) - (a.posted_at || 0));
     }
-    const countries = [...new Set((await db.query("SELECT DISTINCT country FROM jobs WHERE status='open' AND is_sample=0 AND country<>''"))
-      .map(r => normalizeCountry(r.country)).filter(Boolean))].sort();
+    const allOpen = await db.query("SELECT country, location, title, company FROM jobs WHERE status='open' AND is_sample=0");
+    const seenAll = new Set();
+    const countryCounts = new Map(); const locationCounts = new Map();
+    for (const r of allOpen) {
+      const k = [r.title, r.company, r.location].map(v => String(v || '').trim().toLowerCase()).join('|');
+      if (seenAll.has(k)) continue;
+      seenAll.add(k);
+      const c = normalizeCountry(r.country);
+      if (c) countryCounts.set(c, (countryCounts.get(c) || 0) + 1);
+      if (country && country !== 'All' && c === country && r.location)
+        locationCounts.set(r.location, (locationCounts.get(r.location) || 0) + 1);
+    }
+    const countries = [...countryCounts.entries()].map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    const locations = [...locationCounts.entries()].map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 60);
     const lastScan = await one(db, 'SELECT * FROM scan_runs ORDER BY started_at DESC LIMIT 1');
-    return sendJson(res, 200, { jobs: views.slice(offset, offset + limit), total: views.length, offset, countries, last_scan: lastScan, stats: await jobStats() });
+    return sendJson(res, 200, { jobs: views.slice(offset, offset + limit), total: views.length, offset, countries, locations, last_scan: lastScan, stats: await jobStats() });
   }
   const jobMatch = p.match(/^\/api\/jobs\/([0-9a-f-]{36})$/);
   if (jobMatch && method === 'GET') {

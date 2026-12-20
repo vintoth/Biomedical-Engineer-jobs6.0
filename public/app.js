@@ -294,12 +294,17 @@ function experienceSelect(f = {}) {
 }
 // Prominent Country / Category / Experience filters for home + dashboard.
 // Changing any select calls onChange(filters) immediately (no submit needed).
-function quickFilterBar(f = {}, countries = []) {
+function quickFilterBar(f = {}, countries = [], locations = []) {
   return `<form class="quick-filters" aria-label="Filter jobs">
     <div><label>🌍 Country</label>
       <select name="country" aria-label="Country">
         <option value="">All countries</option>
-        ${countries.map(c => `<option ${f.country === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+        ${countries.map(c => { const n = c.name || c; return `<option value="${esc(n)}" ${f.country === n ? 'selected' : ''}>${esc(n)}${c.count ? ` (${c.count})` : ''}</option>`; }).join('')}
+      </select></div>
+    <div><label>📍 Location</label>
+      <select name="location" aria-label="Location" ${locations.length ? '' : 'disabled'}>
+        <option value="">${f.country ? 'All locations' : 'Choose country first'}</option>
+        ${locations.map(l => `<option value="${esc(l.name)}" ${f.location === l.name ? 'selected' : ''}>${esc(l.name)} (${l.count})</option>`).join('')}
       </select></div>
     <div><label>🩺 Category</label>
       <select name="category" aria-label="Category">
@@ -318,7 +323,7 @@ function bindQuickFilters(root, onChange) {
     onChange(Object.fromEntries([...fd.entries()].filter(([, v]) => v)));
   });
 }
-function filterBar(f = {}, countries = []) {
+function filterBar(f = {}, countries = [], locations = []) {
   return `<form class="filters" id="filterForm" aria-label="Job filters">
     <input name="q" type="search" placeholder="Job title, skill, company…" value="${esc(f.q || '')}" aria-label="Search keywords">
     <select name="region" aria-label="Region">
@@ -326,7 +331,11 @@ function filterBar(f = {}, countries = []) {
     </select>
     <select name="country" aria-label="Country">
       <option value="All">All countries</option>
-      ${countries.map(c => `<option ${f.country === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+      ${countries.map(c => { const n = c.name || c; return `<option value="${esc(n)}" ${f.country === n ? 'selected' : ''}>${esc(n)}${c.count ? ` (${c.count})` : ''}</option>`; }).join('')}
+    </select>
+    <select name="location" aria-label="Location">
+      <option value="All">${f.country && f.country !== 'All' ? 'All locations' : 'Choose country first'}</option>
+      ${locations.map(l => `<option value="${esc(l.name)}" ${f.location === l.name ? 'selected' : ''}>${esc(l.name)} (${l.count})</option>`).join('')}
     </select>
     <select name="category" aria-label="Category">
       <option value="All">All categories</option>
@@ -382,7 +391,7 @@ async function pageHome() {
   armLoadingHint();
   const sort = me?.role === 'candidate' ? 'match' : 'new';
   const loadHomeJobs = async (f = {}) => {
-    const { jobs, total, countries, last_scan, stats } = await fetchJobs({ sort, limit: 60, offset: 0, ...f });
+    const { jobs, total, countries, locations, last_scan, stats } = await fetchJobs({ sort, limit: 60, offset: 0, ...f });
     const hc = document.getElementById('heroCounts');
     if (hc && stats) {
       hc.innerHTML = `<strong>${stats.india}</strong> India · <strong>${stats.gulf}</strong> Gulf · ` +
@@ -391,9 +400,9 @@ async function pageHome() {
           ? ` · updated ${fmtDate(stats.last_scan || stats.last_updated)} (scanned twice a day)` : '');
     }
     const box = document.getElementById('homeFilters');
-    if (box && !box.innerHTML) {
-      box.innerHTML = quickFilterBar(f, countries);
-      bindQuickFilters(box, loadHomeJobs);
+    if (box) {
+      box.innerHTML = quickFilterBar(f, countries, locations || []);
+      bindQuickFilters(box, (nf) => { if (nf.country !== f.country) delete nf.location; loadHomeJobs(nf); });
     }
     const list = document.getElementById('jobList');
     if (!list) return;
@@ -429,7 +438,7 @@ async function pageJobs(params) {
     <section id="results">${loadingHtml('Searching…')}</section></div>`;
   armLoadingHint();
   const data = await fetchJobs(f);
-  document.getElementById('filters').innerHTML = filterBar(f, data.countries);
+  document.getElementById('filters').innerHTML = filterBar(f, data.countries, data.locations || []);
   document.getElementById('filterForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
