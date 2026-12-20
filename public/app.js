@@ -155,13 +155,17 @@ function bindApplyLinkConfirm(root = app) {
   });
 }
 function bindSaveButtons(root = app) {
-  root.querySelectorAll('[data-save]').forEach(btn => btn.addEventListener('click', async () => {
-    try {
-      const r = await api(`/api/jobs/${btn.dataset.save}/save`, { method: 'POST' });
-      btn.textContent = r.saved ? '♥ Saved' : '♡ Save';
-      toast(r.saved ? 'Job saved.' : 'Removed from saved jobs.');
-    } catch (e) { toast(e.message); }
-  }));
+  root.querySelectorAll('[data-save]').forEach(btn => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = '1';
+    btn.addEventListener('click', async () => {
+      try {
+        const r = await api(`/api/jobs/${btn.dataset.save}/save`, { method: 'POST' });
+        btn.textContent = r.saved ? '♥ Saved' : '♡ Save';
+        toast(r.saved ? 'Job saved.' : 'Removed from saved jobs.');
+      } catch (e) { toast(e.message); }
+    });
+  });
   bindApplyLinkConfirm(root);
   bindShareButtons(root);
 }
