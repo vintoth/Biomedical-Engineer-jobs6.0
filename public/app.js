@@ -312,6 +312,12 @@ function experienceSelect(f = {}) {
 }
 // Prominent Country / Category / Experience filters for home + dashboard.
 // Changing any select calls onChange(filters) immediately (no submit needed).
+function savedFilters() {
+  try { return JSON.parse(localStorage.getItem('jobFilters') || '{}'); } catch { return {}; }
+}
+function saveFilters(f) {
+  try { localStorage.setItem('jobFilters', JSON.stringify(f || {})); } catch {}
+}
 function quickFilterBar(f = {}, countries = [], locations = []) {
   return `<form class="quick-filters" aria-label="Filter jobs">
     <div><label>🌍 Country</label>
@@ -330,6 +336,7 @@ function quickFilterBar(f = {}, countries = [], locations = []) {
         ${CATEGORIES.map(c => `<option ${f.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
       </select></div>
     <div><label>💼 Experience</label>${experienceSelect(f)}</div>
+    <div><label>&nbsp;</label><button class="btn ghost small-btn" type="button" data-clear-filters>Clear filters</button></div>
   </form>`;
 }
 function bindQuickFilters(root, onChange) {
@@ -340,6 +347,7 @@ function bindQuickFilters(root, onChange) {
     const fd = new FormData(form);
     onChange(Object.fromEntries([...fd.entries()].filter(([, v]) => v)));
   });
+  form.querySelector('[data-clear-filters]')?.addEventListener('click', () => onChange({}));
 }
 function filterBar(f = {}, countries = [], locations = []) {
   return `<form class="filters" id="filterForm" aria-label="Job filters">
@@ -408,7 +416,8 @@ async function pageHome() {
   });
   armLoadingHint();
   const sort = me?.role === 'candidate' ? 'match' : 'new';
-  const loadHomeJobs = async (f = {}, page = 1) => {
+  const loadHomeJobs = async (f = savedFilters(), page = 1) => {
+    saveFilters(f);
     const { jobs, total, countries, locations, last_scan, stats } = await fetchJobs({ sort, limit: 30, offset: (page - 1) * 30, ...f });
     const hc = document.getElementById('heroCounts');
     if (hc && stats) {
