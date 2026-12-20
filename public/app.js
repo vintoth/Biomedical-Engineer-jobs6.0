@@ -9,7 +9,7 @@ let unreadNotifications = 0;
 let myAlertCount = 0;
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
-  ({ '&': '&', '<': '&lt;', '>': '&gt;', '"': '"', "'": ''' }[c]));
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtDate = (ms) => ms ? new Date(ms).toLocaleDateString('en-GB',
   { day: 'numeric', month: 'short', year: 'numeric' }) : 'Not stated';
 const isToday = (ms) => { const d = new Date(ms), t = new Date();
@@ -263,7 +263,7 @@ function profileSidebar(counts) {
     <p class="headline">Sign in to see your resume match %, saved jobs and applications.</p>
     <a class="btn" href="#/signup">Create free account</a>
     <p class="small muted">Candidates and employers (hospitals, companies, clinics) can register.</p>
-  </section></aside>`;
+  </section>${instagramSidebarCard()}</aside>`;
   if (me.role === 'employer') return `<aside class="sidebar"><section class="card profile-card">
     <div class="profile-cover"></div>
     <div class="profile-photo">${myCompany?.logo_file_id ? `<img src="/api/files/${myCompany.logo_file_id}" alt="">` : esc(initials(myCompany?.name, me.email))}</div>
@@ -271,7 +271,7 @@ function profileSidebar(counts) {
     <p class="headline">${esc(myCompany?.industry || 'Employer account')}</p>
     <p><a class="btn secondary small-btn" href="#/employer">Company & applicants</a></p>
     <p><a class="btn small-btn" href="#/post-job">Post a job</a></p>
-  </section></aside>`;
+  </section>${instagramSidebarCard()}</aside>`;
   const p = myProfile || {};
   return `<aside class="sidebar"><section class="card profile-card">
     <div class="profile-cover"></div>
@@ -344,7 +344,7 @@ function quickFilterBar(f = {}, countries = [], locations = []) {
         ${CATEGORIES.map(c => `<option ${f.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
       </select></div>
     <div><label>💼 Experience</label>${experienceSelect(f)}</div>
-    <div><label> </label><button class="btn ghost small-btn" type="button" data-clear-filters>Clear filters</button></div>
+    <div><label>&nbsp;</label><button class="btn ghost small-btn" type="button" data-clear-filters>Clear filters</button></div>
   </form>`;
 }
 function bindQuickFilters(root, onChange) {
@@ -365,4 +365,4 @@ function filterBar(f = {}, countries = [], locations = []) {
     </select>
     <select name="country" aria-label="Country">
       <option value="All">All countries</option>
-      ${countries.map(c => { const n = c.name || c; return `<option value="${esc(n)}" ${f.country ==
+      ${countries.map(c => { con
