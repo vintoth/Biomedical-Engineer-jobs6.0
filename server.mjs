@@ -16,7 +16,9 @@ import { buildAtsResumePdf } from './lib/pdf.mjs';
 import {
   baseUrl, robotsTxt, sitemapXml, renderJobsIndex, renderJobPage,
   renderCompaniesIndex, renderCompanyPage, renderNotFound, esc as escHtml,
+  renderLandingPage, LANDING_PAGES,
 } from './lib/seo.mjs';
+import { normalizeCountry, normalizeCategory } from './lib/normalize.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -35,6 +37,7 @@ const db = await openDb();
 const now = () => Date.now();
 const uid = () => crypto.randomUUID();
 const GULF = ['United Arab Emirates', 'UAE', 'Saudi Arabia', 'Qatar', 'Kuwait', 'Oman', 'Bahrain'];
+const regionRank = (r) => r === 'India' ? 0 : r === 'Gulf' ? 1 : 2;
 export function regionForCountry(country = '') {
   if (/^india$/i.test(String(country).trim())) return 'India';
   if (GULF.some(g => g.toLowerCase() === String(country).trim().toLowerCase())) return 'Gulf';
@@ -174,6 +177,29 @@ async function seedSampleJobs() {
 }
 await seedSampleJobs();
 
+// One-time (idempotent) cleanup of existing rows: normalize country codes /
+// aliases / blanks inferred from location, remap generic categories from the
+// title, and recompute region. Safe on Postgres + SQLite; reruns are no-ops
+// once values are canonical.
+async function normalizeExistingJobs() {
+  try {
+    const rows = await db.query('SELECT id,title,location,country,region,category FROM jobs');
+    let changed = 0;
+    for (const j of rows) {
+      const country = normalizeCountry(j.country, j.location);
+      const category = normalizeCategory(j.category, j.title);
+      const region = regionForCountry(country);
+      if (country !== (j.country || '') || category !== (j.category || '') || region !== j.region) {
+        await db.run('UPDATE jobs SET country=?, category=?, region=? WHERE id=?',
+          [country, category, region, j.id]);
+        changed++;
+      }
+    }
+    if (changed) console.log(`Normalized country/category/region on ${changed} existing job(s).`);
+  } catch (e) { console.error('Job normalization migration failed:', e.message); }
+}
+await normalizeExistingJobs();
+
 // ---------------- domain helpers ----------------
 async function getProfile(userId) {
   return one(db, 'SELECT * FROM profiles WHERE user_id = ?', [userId]);
@@ -271,22 +297,24 @@ async function importJobs(list, sourceName) {
       ? await one(db, 'SELECT id FROM jobs WHERE source_url = ?', [sourceUrl])
       : await one(db, 'SELECT id FROM jobs WHERE title = ? AND company = ?', [title, company]);
     if (dupe) continue;
-    const country = clean(j.country, 100);
+    const location = clean(j.location, 200);
+    const country = normalizeCountry(clean(j.country, 100), location);
+    const category = normalizeCategory(clean(j.category, 100), title);
+    const region = regionForCountry(country);
     const posted = Number(j.posted_at) || Date.parse(j.posted_at) || now();
     const jobId = uid();
     await db.run(
       `INSERT INTO jobs (id,employer_id,title,company,location,country,region,category,job_type,salary,qualification,description,keywords,source_name,source_url,external,is_sample,status,posted_at,deadline_at,created_at,updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [jobId, null, title, company, clean(j.location, 200), country,
-       clean(j.region, 50) || regionForCountry(country), clean(j.category, 100) || 'Biomedical Engineer',
+      [jobId, null, title, company, location, country,
+       region, category,
        clean(j.job_type, 50) || 'Full-time', clean(j.salary, 200), clean(j.qualification, 1000),
        clean(j.description, 6000), clean(j.keywords, 1000), clean(j.source_name, 200) || sourceName,
        sourceUrl, sourceUrl ? 1 : 0, 0, 'open', posted,
        j.deadline_at ? (Number(j.deadline_at) || Date.parse(j.deadline_at) || null) : null, now(), now()]);
     added++;
-    newJobs.push({ id: jobId, title, company, location: clean(j.location, 200),
-      country, region: clean(j.region, 50) || regionForCountry(country),
-      category: clean(j.category, 100) || 'Biomedical Engineer',
+    newJobs.push({ id: jobId, title, company, location,
+      country, region, category,
       description: clean(j.description, 6000), keywords: clean(j.keywords, 1000),
       qualification: clean(j.qualification, 1000) });
   }
@@ -779,6 +807,9 @@ async function api(req, res, url) {
   }
 
   // ----- jobs -----
+  if (p === '/api/stats' && method === 'GET') {
+    return sendJson(res, 200, { stats: await jobStats() });
+  }
   if (p === '/api/jobs' && method === 'GET') {
     const q = clean(url.searchParams.get('q'), 200).toLowerCase();
     const region = clean(url.searchParams.get('region'), 50);
@@ -812,10 +843,17 @@ async function api(req, res, url) {
     }
     let views = rows.map(j => jobView(j, profile, { saved: saved.has(j.id), applied: applied.has(j.id) }));
     if (sort === 'match') views.sort((a, b) => (b.match_percent ?? -1) - (a.match_percent ?? -1));
-    if (sort === 'deadline') views.sort((a, b) => (a.deadline_at ?? Infinity) - (b.deadline_at ?? Infinity));
-    const countries = [...new Set((await db.query("SELECT DISTINCT country FROM jobs WHERE status='open' AND country<>''")).map(r => r.country))].sort();
+    else if (sort === 'deadline') views.sort((a, b) => (a.deadline_at ?? Infinity) - (b.deadline_at ?? Infinity));
+    else if (!region || region === 'All') {
+      // Default/newest: India first, Gulf second, worldwide after;
+      // newest within each group (rows already posted_at DESC).
+      views.sort((a, b) => regionRank(a.region) - regionRank(b.region)
+        || (b.posted_at || 0) - (a.posted_at || 0));
+    }
+    const countries = [...new Set((await db.query("SELECT DISTINCT country FROM jobs WHERE status='open' AND is_sample=0 AND country<>''"))
+      .map(r => normalizeCountry(r.country)).filter(Boolean))].sort();
     const lastScan = await one(db, 'SELECT * FROM scan_runs ORDER BY started_at DESC LIMIT 1');
-    return sendJson(res, 200, { jobs: views, countries, last_scan: lastScan });
+    return sendJson(res, 200, { jobs: views, countries, last_scan: lastScan, stats: await jobStats() });
   }
   const jobMatch = p.match(/^\/api\/jobs\/([0-9a-f-]{36})$/);
   if (jobMatch && method === 'GET') {
@@ -835,7 +873,7 @@ async function api(req, res, url) {
     const company = await ensureCompany(user.id);
     const title = clean(b.title, 300);
     if (!title) return fail(res, 400, 'Job title is required.');
-    const country = clean(b.country, 100) || company.country || '';
+    const country = normalizeCountry(clean(b.country, 100) || company.country || '', clean(b.location, 200));
     const id = uid();
     const deadline = b.deadline_at ? Date.parse(b.deadline_at) || null : null;
     await db.run(
@@ -843,7 +881,7 @@ async function api(req, res, url) {
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [id, user.id, title, clean(b.company, 200) || company.name || 'Employer',
        clean(b.location, 200), country, regionForCountry(country),
-       clean(b.category, 100) || 'Biomedical Engineer', clean(b.job_type, 50) || 'Full-time',
+       normalizeCategory(clean(b.category, 100), title), clean(b.job_type, 50) || 'Full-time',
        clean(b.salary, 200), clean(b.qualification, 2000), clean(b.description, 8000),
        clean(b.keywords, 1000), 'Biomedical Job Portal', '', 0, 0, 'open', now(), deadline, now(), now()]);
     return sendJson(res, 201, { job: await one(db, 'SELECT * FROM jobs WHERE id=?', [id]) });
@@ -858,11 +896,11 @@ async function api(req, res, url) {
       return sendJson(res, 200, { ok: true, message: 'Job closed.' });
     }
     const b = await readBody(req);
-    const country = clean(b.country, 100) || job.country;
+    const country = normalizeCountry(clean(b.country, 100) || job.country, clean(b.location, 200) || job.location);
     await db.run(
       `UPDATE jobs SET title=?,location=?,country=?,region=?,category=?,job_type=?,salary=?,qualification=?,description=?,keywords=?,deadline_at=?,updated_at=? WHERE id=?`,
       [clean(b.title, 300) || job.title, clean(b.location, 200), country, regionForCountry(country),
-       clean(b.category, 100), clean(b.job_type, 50), clean(b.salary, 200),
+       normalizeCategory(clean(b.category, 100) || job.category, clean(b.title, 300) || job.title), clean(b.job_type, 50), clean(b.salary, 200),
        clean(b.qualification, 2000), clean(b.description, 8000), clean(b.keywords, 1000),
        b.deadline_at ? Date.parse(b.deadline_at) || null : job.deadline_at, now(), job.id]);
     return sendJson(res, 200, { job: await one(db, 'SELECT * FROM jobs WHERE id=?', [job.id]) });
@@ -1130,13 +1168,34 @@ const sendHtml = (res, status, html) => {
   return res.end(html);
 };
 
+// Honest live counts for the hero (open, non-sample jobs only).
+async function jobStats() {
+  const rows = await db.query(
+    "SELECT region, COUNT(*) AS c, MAX(posted_at) AS latest FROM jobs WHERE status='open' AND is_sample=0 GROUP BY region");
+  const stats = { india: 0, gulf: 0, worldwide: 0, total: 0, last_updated: null };
+  for (const r of rows) {
+    const c = Number(r.c) || 0;
+    if (r.region === 'India') stats.india = c;
+    else if (r.region === 'Gulf') stats.gulf = c;
+    else stats.worldwide += c;
+    stats.total += c;
+    const latest = Number(r.latest) || 0;
+    if (latest && (!stats.last_updated || latest > stats.last_updated)) stats.last_updated = latest;
+  }
+  const scan = await one(db, 'SELECT finished_at, started_at FROM scan_runs ORDER BY started_at DESC LIMIT 1').catch(() => null);
+  if (scan) stats.last_scan = scan.finished_at || scan.started_at || null;
+  return stats;
+}
+
 // Homepage HTML with crawlable fallback content (h1, description, latest
 // job links) inside #app; the SPA replaces it as soon as it loads.
 async function homepageHtml(req) {
   const base = baseUrl(req);
   let html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   html = html.replace('</head>',
-    `<link rel="canonical" href="${base}/">\n<meta property="og:url" content="${base}/">\n</head>`);
+    `<link rel="canonical" href="${base}/">\n<meta property="og:url" content="${base}/">\n` +
+    `<meta property="og:image" content="${base}/og-image.png">\n` +
+    `<meta name="twitter:image" content="${base}/og-image.png">\n</head>`);
   let latest = [];
   try {
     latest = await db.query(
@@ -1175,6 +1234,9 @@ async function serveStatic(req, res, url) {
       { loc: `${base}/`, lastmod: newest, changefreq: 'daily', priority: '1.0' },
       { loc: `${base}/jobs`, lastmod: newest, changefreq: 'daily', priority: '0.9' },
       { loc: `${base}/companies`, changefreq: 'weekly', priority: '0.7' },
+      ...LANDING_PAGES.map(l => ({
+        loc: `${base}/${l.slug}`, lastmod: newest, changefreq: 'daily', priority: '0.85',
+      })),
       ...jobs.map(j => ({
         loc: `${base}/jobs/${j.id}`, lastmod: j.updated_at || j.posted_at,
         changefreq: 'weekly', priority: '0.8',
@@ -1188,6 +1250,15 @@ async function serveStatic(req, res, url) {
     return res.end(sitemapXml(entries));
   }
   // Server-rendered crawlable pages (real URLs, no hash).
+  const landing = LANDING_PAGES.find(l => url.pathname === `/${l.slug}` || url.pathname === `/${l.slug}/`);
+  if (landing) {
+    const all = await db.query(
+      "SELECT * FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 500");
+    const jobs = all.filter(j => landing.match(j))
+      .sort((a, b) => regionRank(a.region) - regionRank(b.region) || (b.posted_at || 0) - (a.posted_at || 0))
+      .slice(0, 100);
+    return sendHtml(res, 200, renderLandingPage(landing, jobs, base));
+  }
   if (url.pathname === '/jobs' || url.pathname === '/jobs/') {
     const jobs = await db.query(
       "SELECT * FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 100");

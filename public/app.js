@@ -6,6 +6,7 @@ let me = null;          // signed-in user {id,email,role,email_verified}
 let myProfile = null;   // candidate profile cache
 let myCompany = null;
 let unreadNotifications = 0;
+let myAlertCount = 0;
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -43,6 +44,38 @@ function avatarHtml(photoId, name, email, cls = 'avatar') {
   if (photoId) return `<span class="${cls}"><img src="/api/files/${photoId}" alt=""></span>`;
   return `<span class="${cls}" aria-hidden="true">${esc(initials(name, email))}</span>`;
 }
+// Share links always point to the crawlable /jobs/<id> page, never a hash route.
+function shareButtons(job) {
+  const url = `${location.origin}/jobs/${job.id}`;
+  const placeText = [job.location, job.country].filter(Boolean).join(', ');
+  const text = `${job.title} at ${job.company}${placeText ? ' — ' + placeText : ''} | Biomedical Job Portal`;
+  const wa = `https://wa.me/?text=${encodeURIComponent(text + '\n' + url)}`;
+  const tg = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`;
+  return `<span class="share-links">
+    <a class="btn ghost small-btn" href="${esc(wa)}" target="_blank" rel="noopener noreferrer" title="Share on WhatsApp">WhatsApp</a>
+    <a class="btn ghost small-btn" href="${esc(tg)}" target="_blank" rel="noopener noreferrer" title="Share on Telegram">Telegram</a>
+    <button type="button" class="btn ghost small-btn" data-copy-link="${esc(url)}" title="Copy job link">Copy link</button>
+  </span>`;
+}
+function bindShareButtons(root = app) {
+  root.querySelectorAll('[data-copy-link]').forEach(btn => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = '1';
+    btn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(btn.dataset.copyLink); toast('Job link copied ✓'); }
+      catch { toast(btn.dataset.copyLink); }
+    });
+  });
+}
+// Slow first load (free hosting wake-up): explain instead of looking broken.
+function loadingHtml(text = 'Loading jobs…') {
+  return `<p class="loading">${esc(text)}<span class="loading-hint" hidden><br>
+    <span class="small muted">First load can take up to ~30 seconds while the server wakes up. Please wait…</span></span></p>`;
+}
+function armLoadingHint(root = app) {
+  const hint = root.querySelector('.loading-hint');
+  if (hint) setTimeout(() => { hint.hidden = false; }, 4000);
+}
 function matchBadge(job) {
   if (job.match_percent === null || job.match_percent === undefined) return '';
   const cls = job.match_percent >= 70 ? '' : job.match_percent >= 45 ? 'mid' : 'low';
@@ -75,6 +108,7 @@ function jobCard(job) {
       ${me?.role === 'candidate' ? `<button class="btn ghost small-btn" data-save="${job.id}">${job.saved ? '♥ Saved' : '♡ Save'}</button>` : ''}
       ${job.applied ? '<span class="chip green">Applied ✓</span>' : ''}
     </div>
+    <div class="job-share">${shareButtons(job)}</div>
   </article>`;
 }
 // Application status chip shown in Applied jobs. "pending" = submitted ✓
@@ -129,6 +163,7 @@ function bindSaveButtons(root = app) {
     } catch (e) { toast(e.message); }
   }));
   bindApplyLinkConfirm(root);
+  bindShareButtons(root);
 }
 
 const PAGE_SIZE = 10;
@@ -167,6 +202,10 @@ async function loadMe() {
     try { unreadNotifications = (await api('/api/notifications')).unread || 0; }
     catch { unreadNotifications = 0; }
   } else unreadNotifications = 0;
+  if (me?.role === 'candidate') {
+    try { myAlertCount = ((await api('/api/alerts')).alerts || []).length; }
+    catch { myAlertCount = 0; }
+  } else myAlertCount = 0;
   renderTopActions();
 }
 function renderTopActions() {
@@ -218,8 +257,25 @@ function profileSidebar(counts) {
       <div><b>${counts.replied}</b><span>Replied</span></div>
     </div>` : ''}
     <p style="margin-top:12px"><a class="btn secondary small-btn" href="#/profile">View / edit profile</a></p>
-    ${!p.resume_file_id ? '<p class="small muted">Upload your resume to see match % on every job.</p>' : ''}
+    ${onboardingChecklist(p)}
   </section></aside>`;
+}
+
+function onboardingChecklist(p) {
+  const steps = [
+    [!!p.photo_file_id, 'Add profile photo', '#/profile'],
+    [!!p.resume_file_id, 'Upload resume (for match %)', '#/profile'],
+    [myAlertCount > 0, 'Create a job alert', '#/dashboard'],
+  ];
+  const done = steps.filter(([ok]) => ok).length;
+  const pct = Math.round(done / steps.length * 100);
+  if (pct === 100) return '<p class="small muted">Profile complete ✓ — job alerts are on.</p>';
+  return `<div class="onboarding">
+    <p class="small"><strong>Profile ${pct}% complete</strong></p>
+    <div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+    <ul class="checklist">${steps.map(([ok, label, href]) =>
+      `<li>${ok ? '✅' : '⬜'} ${ok ? esc(label) : `<a href="${href}">${esc(label)}</a>`}</li>`).join('')}</ul>
+  </div>`;
 }
 
 // ---------------- pages: home + job search ----------------
@@ -302,20 +358,37 @@ async function pageHome() {
         <input name="where" type="search" placeholder="City or country (Dubai, Chennai, India…)" aria-label="Location">
         <button class="btn" type="submit">Find jobs</button>
       </form>
+      <p class="hero-counts" id="heroCounts"></p>
     </section>
     <div class="layout"><div id="side">${profileSidebar()}</div>
       <section><h2>Latest biomedical jobs</h2><div id="homeFilters"></div>
-      <div id="jobList"><p class="loading">Loading jobs…</p></div></section>
-    </div>`;
+      <div id="jobList">${loadingHtml()}</div></section>
+    </div>
+    <section class="card employer-cta">
+      <h2>For Employers — post a job free</h2>
+      <p>Hospitals, clinics and medical device companies: post your biomedical
+      vacancy free and see matched candidate profiles with resumes. Applications
+      and replies happen right here on the portal.</p>
+      <p><a class="btn" href="#/signup?role=employer">Register as an employer</a>
+      <a class="btn secondary" href="/companies">See companies hiring</a></p>
+    </section>`;
   document.getElementById('heroSearch').addEventListener('submit', (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     const q = [fd.get('q'), fd.get('where')].filter(Boolean).join(' ');
     location.hash = '#/jobs?q=' + encodeURIComponent(q);
   });
+  armLoadingHint();
   const sort = me?.role === 'candidate' ? 'match' : 'new';
   const loadHomeJobs = async (f = {}) => {
-    const { jobs, countries, last_scan } = await fetchJobs({ sort, ...f });
+    const { jobs, countries, last_scan, stats } = await fetchJobs({ sort, ...f });
+    const hc = document.getElementById('heroCounts');
+    if (hc && stats) {
+      hc.innerHTML = `<strong>${stats.india}</strong> India · <strong>${stats.gulf}</strong> Gulf · ` +
+        `<strong>${stats.total}</strong> jobs worldwide` +
+        (stats.last_scan || stats.last_updated
+          ? ` · updated ${fmtDate(stats.last_scan || stats.last_updated)} (scanned twice a day)` : '');
+    }
     const box = document.getElementById('homeFilters');
     if (box && !box.innerHTML) {
       box.innerHTML = quickFilterBar(f, countries);
@@ -335,7 +408,8 @@ async function pageJobs(params) {
   const f = Object.fromEntries(params.entries());
   app.innerHTML = `<h1>Search biomedical jobs</h1><div id="filters"></div>
     <div class="layout"><div id="side">${profileSidebar()}</div>
-    <section id="results"><p class="loading">Searching…</p></section></div>`;
+    <section id="results">${loadingHtml('Searching…')}</section></div>`;
+  armLoadingHint();
   const data = await fetchJobs(f);
   document.getElementById('filters').innerHTML = filterBar(f, data.countries);
   document.getElementById('filterForm').addEventListener('submit', (e) => {
@@ -382,6 +456,7 @@ async function pageJobDetail(id) {
       <a class="btn ${job.external ? 'secondary' : ''}" href="#/job/${job.id}/apply">Apply Next →</a>
       ${me?.role === 'candidate' ? `<button class="btn ghost" data-save="${job.id}">${job.saved ? '♥ Saved' : '♡ Save job'}</button>` : ''}
     </div>
+    <div class="job-share"><span class="small muted">Share this job:</span> ${shareButtons(job)}</div>
     ${job.external ? `<div class="notice">This job is from <strong>${esc(job.source_name)}</strong>.
       “Apply Next” records your application here for tracking and shows your details;
       final submission happens on the original site via Apply Link.</div>` : ''}
@@ -482,7 +557,7 @@ function pageSignIn(params) {
     } catch (err) { toast(err.message); }
   });
 }
-function pageSignUp() {
+function pageSignUp(params) {
   authShell('Create your account', `<form id="authForm">
     <label>I am a…</label>
     <div class="tabs" role="radiogroup" aria-label="Account type">
@@ -496,7 +571,11 @@ function pageSignUp() {
     <p><button class="btn block" type="submit">Sign up / Register</button></p>
     <p class="small">Already have an account? <a href="#/signin">Sign in</a></p>
   </form>`);
-  let role = 'candidate';
+  let role = params?.get('role') === 'employer' ? 'employer' : 'candidate';
+  if (role === 'employer') {
+    app.querySelectorAll('[data-role]').forEach(b => b.classList.toggle('active', b.dataset.role === 'employer'));
+    document.getElementById('nameLabel').textContent = 'Company / hospital name';
+  }
   app.querySelectorAll('[data-role]').forEach(btn => btn.addEventListener('click', () => {
     role = btn.dataset.role;
     app.querySelectorAll('[data-role]').forEach(b => b.classList.toggle('active', b === btn));
@@ -951,21 +1030,88 @@ async function pageMessages() {
     <p class="small muted">Reply from your ${me.role === 'employer' ? '<a href="#/employer">applicants list</a>' : '<a href="#/dashboard">dashboard</a>'}.</p>`;
 }
 function pageStatic(kind) {
+  const contact = '<a href="mailto:vinothvinoth34474@gmail.com">vinothvinoth34474@gmail.com</a>';
   if (kind === 'privacy') {
-    app.innerHTML = `<section class="card"><h1>Privacy policy (placeholder)</h1>
-    <div class="notice">This is a placeholder. The site owner must review and replace it with a real
-    privacy policy before launch, covering what data is collected, why, retention, and user rights
-    under applicable law (e.g. India DPDP Act, GDPR where relevant).</div>
-    <p>Accounts, profiles, resumes and applications are stored in the server database so your
-    profile remains available when you sign in again. Employers you apply to can view your
-    profile and resume if you allow sharing. Passwords are stored only as secure hashes.</p></section>`;
+    app.innerHTML = `<section class="card legal"><h1>Privacy policy</h1>
+    <p class="muted small">Last updated: 20 December 2026</p>
+    <h2>What we collect</h2>
+    <p>When you register we store your email address and a securely hashed password
+    (never the password itself). Candidates may add a profile: name, photo, headline,
+    phone, location, education, experience, internships, skills and an uploaded resume.
+    Employers add company details and job postings. We also store your saved jobs,
+    applications, messages, job alerts and notifications so the portal works when you
+    sign in again.</p>
+    <h2>How it is used</h2>
+    <p>Your profile and resume are used to show your estimated match percentage for jobs,
+    send job-alert notifications and emails, and — when you apply to a job posted on this
+    portal — to let that employer view your profile and resume and reply to you. If you
+    turn off “share with employers” in your profile settings, employers cannot view your
+    profile except where needed to process an application you sent.</p>
+    <h2>External job listings</h2>
+    <p>Many listings are collected from allowed external sources and show their source.
+    Applying to those jobs is completed on the original website; we only save your
+    application here for your own tracking and do not send your details to that external
+    site.</p>
+    <h2>Cookies and sessions</h2>
+    <p>We use one essential session cookie to keep you signed in. We do not sell your
+    personal data, and we do not use your data for third-party advertising.</p>
+    <h2>Email</h2>
+    <p>We send account verification, password reset, application confirmation, employer
+    reply/status and job-alert emails to the address you registered with.</p>
+    <h2>Your choices and deletion</h2>
+    <p>You can edit your profile at any time. To delete your account and personal data,
+    or to ask any privacy question, email ${contact} from your registered address and we
+    will delete your account, profile, resume and applications.</p>
+    <h2>Contact</h2><p>${contact}</p></section>`;
+  } else if (kind === 'terms') {
+    app.innerHTML = `<section class="card legal"><h1>Terms of use</h1>
+    <p class="muted small">Last updated: 20 December 2026</p>
+    <h2>Using the portal</h2>
+    <p>Biomedical Job Portal helps biomedical engineers and related professionals find
+    jobs in India, Gulf countries and worldwide, and helps employers post vacancies and
+    review applicants. Accounts are free for candidates and employers.</p>
+    <h2>Job listings</h2>
+    <p>Listings come from employers posting directly here and from allowed external
+    sources, which are named on each listing. External listings belong to their original
+    posters; details such as salary and deadlines can change, so always verify on the
+    original posting before applying. We do not guarantee that any listing is still open
+    or that applying will lead to a job. Sample listings, if shown, are labelled SAMPLE.</p>
+    <h2>Your responsibilities</h2>
+    <p>Provide accurate profile, resume and company information. Do not post false jobs,
+    false profiles, spam, or content that breaks the law. Employers must only use
+    candidate details for genuine recruitment for the job applied to.</p>
+    <h2>Match percentage and ATS score</h2>
+    <p>Match percentages and ATS scores are estimates from keyword overlap to help you
+    prioritise applications. They are not a guarantee of shortlisting, and every
+    employer’s screening system is different.</p>
+    <h2>Availability</h2>
+    <p>The portal is provided as-is. We may update features, remove listings or accounts
+    that break these terms, and the service may occasionally be unavailable for
+    maintenance or hosting reasons.</p>
+    <h2>Contact</h2><p>Questions about these terms: ${contact}</p></section>`;
   } else {
-    app.innerHTML = `<section class="card"><h1>Terms of use (placeholder)</h1>
-    <div class="notice">This is a placeholder. The site owner must review and replace it with real
-    terms before launch.</div>
-    <p>Job listings from external sources belong to their original posters; always verify details
-    on the original posting. Sample listings are labelled SAMPLE. Do not post false jobs or
-    false profiles.</p></section>`;
+    app.innerHTML = `<section class="card legal"><h1>About Biomedical Job Portal</h1>
+    <p>Biomedical Job Portal is built for biomedical engineers, clinical engineers,
+    medical equipment technicians and field service engineers — especially job seekers
+    in India looking at opportunities in India, Gulf countries (UAE, Saudi Arabia,
+    Qatar, Kuwait, Oman, Bahrain) and worldwide, where the right postings are often
+    hard to find in one place.</p>
+    <h2>What you can do here</h2>
+    <p>Create a free permanent profile, upload your resume once, see an estimated match
+    percentage on every job, improve your resume with the ATS score tool, apply, track
+    every application, and get notified when new matching jobs arrive. Employers can
+    post jobs free and review matched candidate profiles.</p>
+    <h2>Where jobs come from</h2>
+    <p>Job sources are scanned twice a day (8 AM and 12 noon IST). We only collect
+    listings from sources that allow it — employer and company career feeds and public
+    job APIs — and every external listing names its source and links to the original
+    posting. We do not scrape websites against their terms. Employers can also post
+    jobs directly on this portal; for those, applications, employer replies and status
+    updates happen here.</p>
+    <h2>Contact</h2>
+    <p>Questions, corrections, or a job you would like listed: ${contact}</p>
+    <p><a class="btn" href="#/jobs">Browse jobs</a>
+    <a class="btn secondary" href="#/signup?role=employer">For Employers — post a job free</a></p></section>`;
   }
 }
 
@@ -998,14 +1144,14 @@ async function route() {
   const [pathPart, queryPart] = hash.slice(1).split('?');
   const params = new URLSearchParams(queryPart || '');
   const seg = pathPart.split('/').filter(Boolean);
-  app.innerHTML = '<p class="loading">Loading…</p>';
+  app.innerHTML = loadingHtml('Loading…'); armLoadingHint();
   try {
     if (seg.length === 0) return await pageHome();
     if (seg[0] === 'jobs') return await pageJobs(params);
     if (seg[0] === 'job' && seg[1] && seg[2] === 'apply') return await pageApply(seg[1]);
     if (seg[0] === 'job' && seg[1]) return await pageJobDetail(seg[1]);
     if (seg[0] === 'signin') return pageSignIn(params);
-    if (seg[0] === 'signup') return pageSignUp();
+    if (seg[0] === 'signup') return pageSignUp(params);
     if (seg[0] === 'forgot') return pageForgot();
     if (seg[0] === 'reset') return await pageReset(params);
     if (seg[0] === 'verify') return await pageVerify(params);
@@ -1018,7 +1164,7 @@ async function route() {
     if (seg[0] === 'company' && seg[1]) return await pageCompany(seg[1]);
     if (seg[0] === 'messages') return await pageMessages();
     if (seg[0] === 'notifications') return await pageNotifications();
-    if (seg[0] === 'privacy' || seg[0] === 'terms') return pageStatic(seg[0]);
+    if (seg[0] === 'privacy' || seg[0] === 'terms' || seg[0] === 'about') return pageStatic(seg[0]);
     app.innerHTML = '<section class="card"><h1>Page not found</h1><p><a href="#/">Go home</a></p></section>';
   } catch (err) {
     app.innerHTML = `<section class="card"><h1>Something went wrong</h1>
