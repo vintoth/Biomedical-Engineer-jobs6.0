@@ -213,21 +213,47 @@ function pageButtons(el, page, totalPages, onPage) {
   }));
 }
 async function loadMe() {
-  try { const r = await api('/api/me'); me = r.user; window.__isAdmin = !!r.is_admin; } catch { me = null; }
-  if (me?.role === 'candidate') {
-    try { myProfile = (await api('/api/profile')).profile; } catch { myProfile = null; }
+  // Restore identity first, then load independent account details together.
+  // This avoids serial network waits and prevents the dashboard rendering
+  // before the candidate profile is ready.
+  try {
+    const account = await api('/api/me');
+    me = account.user || null;
+    window.__isAdmin = !!account.is_admin;
+  } catch {
+    me = null;
+    window.__isAdmin = false;
   }
-  if (me?.role === 'employer') {
-    try { myCompany = (await api('/api/company')).company; } catch { myCompany = null; }
-  }
+
+  myProfile = null;
+  myCompany = null;
+  unreadNotifications = 0;
+  myAlertCount = 0;
+
   if (me) {
-    try { unreadNotifications = (await api('/api/notifications')).unread || 0; }
-    catch { unreadNotifications = 0; }
-  } else unreadNotifications = 0;
-  if (me?.role === 'candidate') {
-    try { myAlertCount = ((await api('/api/alerts')).alerts || []).length; }
-    catch { myAlertCount = 0; }
-  } else myAlertCount = 0;
+    const tasks = [];
+    if (me.role === 'candidate') tasks.push(api('/api/profile'));
+    if (me.role === 'employer') tasks.push(api('/api/company'));
+    tasks.push(api('/api/notifications'));
+    if (me.role === 'candidate') tasks.push(api('/api/alerts'));
+
+    const results = await Promise.allSettled(tasks);
+    let i = 0;
+    if (me.role === 'candidate') {
+      const profile = results[i++];
+      if (profile.status === 'fulfilled') myProfile = profile.value.profile || null;
+    }
+    if (me.role === 'employer') {
+      const company = results[i++];
+      if (company.status === 'fulfilled') myCompany = company.value.company || null;
+    }
+    const notifications = results[i++];
+    if (notifications?.status === 'fulfilled') unreadNotifications = notifications.value.unread || 0;
+    if (me.role === 'candidate') {
+      const alerts = results[i++];
+      if (alerts?.status === 'fulfilled') myAlertCount = (alerts.value.alerts || []).length;
+    }
+  }
   renderTopActions();
 }
 function renderTopActions() {
@@ -1257,7 +1283,13 @@ async function pageNotifications() {
 }
 
 // ---------------- router ----------------
+let accountReady = false;
 async function route() {
+  if (!accountReady) {
+    app.innerHTML = loadingHtml('Restoring your profile…');
+    armLoadingHint();
+    return;
+  }
   document.title = 'Biomedical Job Portal — Biomedical Engineering Jobs in India, Gulf & Worldwide';
   const hash = location.hash || '#/';
   const [pathPart, queryPart] = hash.slice(1).split('?');
@@ -1298,12 +1330,15 @@ async function route() {
   }
 }
 window.addEventListener('hashchange', route);
-// Render the public homepage immediately; authentication/profile checks run
-// in parallel so a slow account lookup cannot leave visitors on "Loading jobs…".
-route();
-loadMe().then(route).catch((err) => {
+// Restore the account and profile before rendering the first page. This prevents
+// the signed-out/public view flashing briefly before the signed-in dashboard.
+app.innerHTML = loadingHtml('Restoring your profile…');
+armLoadingHint();
+loadMe().catch((err) => {
   console.error('Account bootstrap failed:', err);
-  if (!location.hash || location.hash === '#/') route();
+}).finally(() => {
+  accountReady = true;
+  route();
 });
 
 // Installable app (PWA): register the worker and provide a helpful fallback
