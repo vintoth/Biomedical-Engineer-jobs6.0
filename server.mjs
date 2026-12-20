@@ -879,8 +879,9 @@ async function api(req, res, url) {
     const bucket = clean(url.searchParams.get('bucket'), 20); // today | previous | all
     const experience = clean(url.searchParams.get('experience'), 20); // fresher | 1-3 | 3-5 | 5+
     const sort = clean(url.searchParams.get('sort'), 20);
-    const limit = Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 500));
-    let rows = await db.query("SELECT * FROM jobs WHERE status='open' ORDER BY posted_at DESC LIMIT 500");
+    const limit = Math.min(2000, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 2000));
+    const offset = Math.max(0, parseInt(url.searchParams.get('offset'), 10) || 0);
+    let rows = await db.query("SELECT * FROM jobs WHERE status='open' ORDER BY posted_at DESC LIMIT 2000");
     const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
     rows = rows.filter(j => {
       if (region && region !== 'All' && j.region !== region) return false;
@@ -914,7 +915,7 @@ async function api(req, res, url) {
     const countries = [...new Set((await db.query("SELECT DISTINCT country FROM jobs WHERE status='open' AND is_sample=0 AND country<>''"))
       .map(r => normalizeCountry(r.country)).filter(Boolean))].sort();
     const lastScan = await one(db, 'SELECT * FROM scan_runs ORDER BY started_at DESC LIMIT 1');
-    return sendJson(res, 200, { jobs: views.slice(0, limit), total: views.length, countries, last_scan: lastScan, stats: await jobStats() });
+    return sendJson(res, 200, { jobs: views.slice(offset, offset + limit), total: views.length, offset, countries, last_scan: lastScan, stats: await jobStats() });
   }
   const jobMatch = p.match(/^\/api\/jobs\/([0-9a-f-]{36})$/);
   if (jobMatch && method === 'GET') {
@@ -1340,7 +1341,7 @@ async function serveStatic(req, res, url) {
   }
   if (url.pathname === '/sitemap.xml') {
     const jobs = await db.query(
-      "SELECT id, updated_at, posted_at FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 5000");
+      "SELECT id, updated_at, posted_at FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 20000");
     const companies = await db.query(
       "SELECT user_id, updated_at FROM companies WHERE name <> '' ORDER BY name LIMIT 1000");
     const newest = jobs[0]?.updated_at || jobs[0]?.posted_at;
@@ -1367,7 +1368,7 @@ async function serveStatic(req, res, url) {
   const landing = LANDING_PAGES.find(l => url.pathname === `/${l.slug}` || url.pathname === `/${l.slug}/`);
   if (landing) {
     const all = await db.query(
-      "SELECT * FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 500");
+      "SELECT * FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 2000");
     const jobs = all.filter(j => landing.match(j))
       .sort((a, b) => regionRank(a.region) - regionRank(b.region) || (b.posted_at || 0) - (a.posted_at || 0))
       .slice(0, 100);

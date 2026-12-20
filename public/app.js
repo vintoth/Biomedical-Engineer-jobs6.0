@@ -167,7 +167,7 @@ function bindSaveButtons(root = app) {
 }
 
 const PAGE_SIZE = 10;
-function renderPaged(el, items, renderItem = jobCard, emptyHtml = '') {
+function renderPaged(el, items, renderItem = jobCard, emptyHtml = '', pageSize = PAGE_SIZE) {
   if (!el) return;
   if (!items.length) { el.innerHTML = emptyHtml; return; }
   let shown = 0;
@@ -177,7 +177,7 @@ function renderPaged(el, items, renderItem = jobCard, emptyHtml = '') {
   moreBtn.className = 'btn secondary block show-more-btn';
   moreBtn.type = 'button';
   const draw = () => {
-    const next = items.slice(shown, shown + PAGE_SIZE);
+    const next = items.slice(shown, shown + pageSize);
     box.insertAdjacentHTML('beforeend', next.map(renderItem).join(''));
     shown += next.length;
     bindSaveButtons(box);
@@ -382,7 +382,7 @@ async function pageHome() {
   armLoadingHint();
   const sort = me?.role === 'candidate' ? 'match' : 'new';
   const loadHomeJobs = async (f = {}) => {
-    const { jobs, countries, last_scan, stats } = await fetchJobs({ sort, limit: 60, ...f });
+    const { jobs, total, countries, last_scan, stats } = await fetchJobs({ sort, limit: 60, offset: 0, ...f });
     const hc = document.getElementById('heroCounts');
     if (hc && stats) {
       hc.innerHTML = `<strong>${stats.india}</strong> India · <strong>${stats.gulf}</strong> Gulf · ` +
@@ -397,11 +397,28 @@ async function pageHome() {
     }
     const list = document.getElementById('jobList');
     if (!list) return;
+    const totalJobs = total ?? jobs.length;
     list.innerHTML =
-      (last_scan ? `<p class="small muted">Job sources last scanned: ${fmtDate(last_scan.finished_at || last_scan.started_at)} (scan runs twice a day when configured). ${jobs.length} job(s) shown.</p>` : '') +
-      '<div id="latestJobs"></div>';
-    renderPaged(document.getElementById('latestJobs'), jobs, jobCard,
-      '<section class="card"><h3>No matching jobs</h3><p class="muted">Try another country, category or experience — or clear the filters to see all jobs.</p></section>');
+      `<p class="small muted">${last_scan ? `Job sources last scanned: ${fmtDate(last_scan.finished_at || last_scan.started_at)} (scan runs twice a day). ` : ''}Showing <span id="shownCount">${jobs.length}</span> of ${totalJobs} job(s).</p>` +
+      '<div id="latestJobs"></div>' +
+      (totalJobs > jobs.length ? `<p style="text-align:center"><button class="btn" id="loadMoreJobs" type="button">Show more jobs (${totalJobs - jobs.length} more)</button></p>` : '');
+    const allJobs = [...jobs];
+    const drawAll = () => renderPaged(document.getElementById('latestJobs'), allJobs, jobCard,
+      '<section class="card"><h3>No matching jobs</h3><p class="muted">Try another country, category or experience — or clear the filters to see all jobs.</p></section>', allJobs.length);
+    drawAll();
+    document.getElementById('loadMoreJobs')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = 'Loading…';
+      try {
+        const more = await fetchJobs({ sort, limit: 60, offset: allJobs.length, ...f });
+        allJobs.push(...more.jobs);
+        drawAll();
+        const sc = document.getElementById('shownCount');
+        if (sc) sc.textContent = allJobs.length;
+        if (allJobs.length >= totalJobs) btn.remove();
+        else { btn.disabled = false; btn.textContent = `Show more jobs (${totalJobs - allJobs.length} more)`; }
+      } catch { btn.disabled = false; btn.textContent = 'Show more jobs'; }
+    });
   };
   await loadHomeJobs();
 }
