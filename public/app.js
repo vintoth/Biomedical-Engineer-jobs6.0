@@ -739,6 +739,17 @@ async function pageDashboard() {
     ${me.email_verified ? '' : '<div class="notice">Please verify your email using the link we sent you.</div>'}
     <div class="layout">
       <div>${profileSidebar(mine.counts)}
+        <section class="card blh-profile-card" aria-label="Biomedical Learning Hub Instagram profile">
+          <div class="blh-profile-cover"></div>
+          <img class="blh-profile-logo" src="/biomedical-learning-hub-logo.svg" alt="Biomedical Learning Hub logo">
+          <div class="blh-profile-copy">
+            <p class="blh-eyebrow">BIOMEDICAL COMMUNITY</p>
+            <h2>Biomedical Learning Hub</h2>
+            <p class="blh-handle">@biomedicallearninghub</p>
+            <p class="blh-bio">Learn • Grow • Succeed<br>Building skilled biomedical engineers.<br>Practical knowledge · Hospital exposure · Medical technology · Career guidance.</p>
+            <a class="blh-follow-btn" href="https://www.instagram.com/biomedicallearninghub/" target="_blank" rel="noopener noreferrer">View Instagram Profile ↗</a>
+          </div>
+        </section>
         <details class="card job-alerts">
           <summary><strong>Job alerts</strong><span id="alertCount" class="muted small"> ${alerts.alerts.length ? `(${alerts.alerts.length} saved)` : "(set once)"}</span></summary>
           <div class="job-alerts-content">
