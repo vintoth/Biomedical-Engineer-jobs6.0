@@ -30,7 +30,7 @@ const now = () => Date.now();
 const uid = () => crypto.randomUUID();
 const GULF = ['United Arab Emirates', 'UAE', 'Saudi Arabia', 'Qatar', 'Kuwait', 'Oman', 'Bahrain'];
 export function regionForCountry(country = '') {
-  if (/india/i.test(country)) return 'India';
+  if (/^india$/i.test(String(country).trim())) return 'India';
   if (GULF.some(g => g.toLowerCase() === String(country).trim().toLowerCase())) return 'Gulf';
   return 'Worldwide';
 }
@@ -247,34 +247,136 @@ async function importJobs(list, sourceName) {
   }
   return added;
 }
+// Built-in verified public feeds (fetched and checked 2026-12-20). These are
+// public JSON APIs published for reuse with attribution/link-back; we keep the
+// source name on every job and Apply Link goes to the original listing.
+// JOB_FEED_URLS adds more RSS/JSON feeds; DISABLE_DEFAULT_FEEDS=1 turns these off.
+const DEFAULT_FEEDS = [
+  // Medical-device / healthcare company career feeds via Jobs Every Hour's
+  // free public API (link back required; source name shown on each job).
+  ...['medtronic', 'ge-healthcare', 'abbott', 'baxter', 'danaher', 'qiagen',
+      'illumina', 'globus-medical', 'solventum',
+      'cleveland-clinic', 'mayo-clinic'].map(slug => ({
+    name: 'Jobs Every Hour', kind: 'jobseveryhour',
+    url: `https://jobseveryhour.com/api/v1/companies/${slug}.json`,
+  })),
+  // Intuitive (da Vinci surgical robots) via SmartRecruiters public API.
+  { name: 'SmartRecruiters (Intuitive)', kind: 'smartrecruiters',
+    url: 'https://api.smartrecruiters.com/v1/companies/Intuitive/postings?limit=100' },
+  // Dev Global Jobs free display API (attribution: source name shown).
+  ...['biomedical engineer', 'clinical engineer', 'medical device',
+      'medical equipment', 'field service engineer'].map(q => ({
+    name: 'Dev Global Jobs', kind: 'devglobaljobs',
+    url: `https://devglobaljobs.com/api/v1/jobs?limit=100&search=${encodeURIComponent(q)}`,
+  })),
+  // (Arbeitnow's free API was verified 2026-12-20 but had 0 biomedical-
+  // relevant titles in its first 600 jobs, so it is not a default feed.)
+];
+// Only biomedical-relevant roles are imported from broad company feeds.
+const RELEVANT_TITLE = /\b(biomedical|clinical engineer|clinical specialist|clinical support|field service|service engineer|customer support engineer|medical device|medical equipment|healthcare technolog|imaging engineer|equipment (engineer|technician|specialist)|application specialist|maintenance engineer|quality engineer|manufacturing engineer|validation engineer|regulatory (affairs )?(engineer|specialist)|product specialist|systems engineer|hardware engineer|r&d engineer|design engineer|process engineer|test engineer|supplier quality|sterilization|dialysis|ventilator|ultrasound|radiology|endoscopy|surgical (technologist|technician)|biomed|htm|clinical applications)\b/i;
+const STRICT_TITLE = /\b(biomedical|clinical engineer|clinical specialist|field service|medical device|medical equipment|healthcare technolog|biomed)\b/i;
+const COUNTRY_ALIASES = { 'united states of america': 'United States', 'usa': 'United States', 'us': 'United States', 'uae': 'United Arab Emirates', 'ae': 'United Arab Emirates', 'sa': 'Saudi Arabia', 'qa': 'Qatar', 'kw': 'Kuwait', 'om': 'Oman', 'bh': 'Bahrain', 'in': 'India', 'uk': 'United Kingdom', 'gb': 'United Kingdom', 'cn': 'China', 'de': 'Germany', 'dk': 'Denmark', 'se': 'Sweden', 'korea': 'South Korea', 'türkiye': 'Turkey' };
+const US_STATES = new Set(['alabama','alaska','arizona','arkansas','california','colorado','connecticut','delaware','florida','georgia','hawaii','idaho','illinois','indiana','iowa','kansas','kentucky','louisiana','maine','maryland','massachusetts','michigan','minnesota','mississippi','missouri','montana','nebraska','nevada','new hampshire','new jersey','new mexico','new york','north carolina','north dakota','ohio','oklahoma','oregon','pennsylvania','rhode island','south carolina','south dakota','tennessee','texas','utah','vermont','virginia','washington','west virginia','wisconsin','wyoming']);
+const KNOWN_COUNTRIES = ['India','United Arab Emirates','Saudi Arabia','Qatar','Kuwait','Oman','Bahrain','United States','United Kingdom','Germany','France','Ireland','Switzerland','Netherlands','Singapore','Australia','Canada','Japan','China','South Korea','Brazil','Mexico','Spain','Italy','Poland','Sweden','Denmark','Norway','Finland','Belgium','Austria','Portugal','Czech Republic','Hungary','Romania','Turkey','Israel','Egypt','South Africa','Malaysia','Thailand','Vietnam','Indonesia','Philippines','New Zealand'];
+function countryFromLocation(location = '') {
+  const text = String(location);
+  for (const c of KNOWN_COUNTRIES) if (new RegExp(`\\b${c}\\b`, 'i').test(text)) return c;
+  if (/\b(uae|dubai|abu dhabi)\b/i.test(text)) return 'United Arab Emirates';
+  if (/\b(riyadh|jeddah|saudi)\b/i.test(text)) return 'Saudi Arabia';
+  if (/\b(doha|qatar)\b/i.test(text)) return 'Qatar';
+  if (/\b(bangalore|bengaluru|hyderabad|chennai|mumbai|delhi|pune|kolkata|ahmedabad|kochi|gurugram|noida)\b/i.test(text)) return 'India';
+  const parts = text.split(/[;]/)[0].split(',').map(x => x.trim()).filter(Boolean);
+  let last = parts[parts.length - 1] || '';
+  if (US_STATES.has(last.toLowerCase()) || /^[A-Z]{2}$/.test(last)) return 'United States';
+  return '';
+}
+function stripHtml(t = '') { return String(t).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); }
+function normalizeFeed(feed, data) {
+  let list = [];
+  if (feed.kind === 'jobseveryhour') {
+    list = (data.jobs || []).map(j => ({
+      title: j.title, company: j.company, location: j.location,
+      country: countryFromLocation(j.location), category: j.category || 'Biomedical Engineer',
+      salary: j.salary || '', source_url: j.url, source_name: 'Jobs Every Hour',
+      posted_at: Date.parse(j.posted_at || j.posted) || now(),
+      keywords: 'medical device, biomedical, clinical engineering',
+    }));
+  } else if (feed.kind === 'smartrecruiters') {
+    list = (data.content || []).map(j => ({
+      title: j.name, company: j.company?.name || 'Intuitive',
+      location: j.location?.fullLocation || [j.location?.city, j.location?.country].filter(Boolean).join(', '),
+      country: countryFromLocation(j.location?.fullLocation || ''),
+      category: j.function?.label || 'Biomedical Engineer',
+      source_url: `https://jobs.smartrecruiters.com/Intuitive/${j.id}`,
+      source_name: 'SmartRecruiters (Intuitive)',
+      posted_at: Date.parse(j.releasedDate) || now(),
+      keywords: 'medical device, surgical robotics, biomedical',
+    }));
+  } else if (feed.kind === 'devglobaljobs') {
+    list = (data.jobs || []).map(j => ({
+      title: j.title, company: j.organization, location: j.location || '',
+      country: COUNTRY_ALIASES[String(j.country || '').toLowerCase()] || j.country || '',
+      category: 'Biomedical Engineer', salary: j.salary || '',
+      description: stripHtml(j.descriptionExcerpt || '').slice(0, 4000),
+      source_url: j.url, source_name: 'Dev Global Jobs',
+      posted_at: Date.parse(j.postedAt) || now(),
+      deadline_at: j.closingDate ? Date.parse(j.closingDate) : null,
+      keywords: 'biomedical, clinical engineering, medical device',
+    }));
+  } else if (feed.kind === 'arbeitnow') {
+    list = (data.data || []).map(j => ({
+      title: j.title, company: j.company_name, location: j.location || '',
+      country: countryFromLocation(j.location || ''),
+      category: 'Biomedical Engineer',
+      description: stripHtml(j.description || '').slice(0, 4000),
+      source_url: j.url, source_name: 'Arbeitnow',
+      posted_at: (j.created_at ? j.created_at * 1000 : now()),
+      keywords: (j.tags || []).join(', '),
+    }));
+  } else {
+    list = Array.isArray(data) ? data : (data.jobs || data.items || data.data || []);
+  }
+  // Relevance filter + India/Gulf first, then newest; cap per feed so one
+  // big company cannot flood the portal.
+  const rank = j => regionForCountry(j.country) === 'India' ? 0 : regionForCountry(j.country) === 'Gulf' ? 1 : 2;
+  return list
+    .filter(j => j.title && (feed.kind === 'arbeitnow' ? STRICT_TITLE : RELEVANT_TITLE).test(j.title))
+    .sort((a, b) => rank(a) - rank(b) || (b.posted_at || 0) - (a.posted_at || 0))
+    .slice(0, 40);
+}
 async function runScan() {
   const runId = uid();
-  const urls = String(process.env.JOB_FEED_URLS || '').split(',').map(s => s.trim()).filter(Boolean);
-  await db.run('INSERT INTO scan_runs (id,started_at,sources) VALUES (?,?,?)', [runId, now(), urls.join(', ')]);
+  const extraUrls = String(process.env.JOB_FEED_URLS || '').split(',').map(s => s.trim()).filter(Boolean);
+  const feeds = [
+    ...(process.env.DISABLE_DEFAULT_FEEDS === '1' ? [] : DEFAULT_FEEDS),
+    ...extraUrls.map(url => ({ name: (() => { try { return new URL(url).hostname; } catch { return url; } })(), kind: 'generic', url })),
+  ];
+  await db.run('INSERT INTO scan_runs (id,started_at,sources) VALUES (?,?,?)', [runId, now(), feeds.map(f => f.url).join(', ')]);
   let found = 0, added = 0;
   const notes = [];
-  if (!urls.length) notes.push('No JOB_FEED_URLS configured. Add feeds you are allowed to read (hospital/company career feeds, partner job APIs). We do not scrape sites against their terms.');
-  for (const url of urls) {
+  if (!feeds.length) notes.push('No feeds configured. Add feeds you are allowed to read (hospital/company career feeds, partner job APIs). We do not scrape sites against their terms.');
+  for (const feed of feeds) {
     try {
-      const r = await fetch(url, { headers: { 'User-Agent': 'BiomedicalJobPortal/1.0 (+job feed reader)' }, signal: AbortSignal.timeout(20000) });
-      if (!r.ok) { notes.push(`${url}: HTTP ${r.status}`); continue; }
+      const r = await fetch(feed.url, { headers: { 'User-Agent': 'BiomedicalJobPortal/1.0 (+job feed reader)' }, signal: AbortSignal.timeout(30000) });
+      if (!r.ok) { notes.push(`${feed.name} ${feed.url}: HTTP ${r.status}`); continue; }
       const text = await r.text();
       let list;
       if (text.trim().startsWith('{') || text.trim().startsWith('[')) {
-        const data = JSON.parse(text);
-        list = Array.isArray(data) ? data : (data.jobs || data.items || []);
+        list = normalizeFeed(feed, JSON.parse(text));
       } else {
-        list = parseRss(text, new URL(url).hostname);
+        list = parseRss(text, feed.name).filter(j => RELEVANT_TITLE.test(j.title));
       }
       found += list.length;
-      added += await importJobs(list, new URL(url).hostname);
+      const n = await importJobs(list, feed.name);
+      added += n;
+      notes.push(`${feed.name}: ${list.length} relevant, ${n} new`);
     } catch (e) {
-      notes.push(`${url}: ${e.message}`);
+      notes.push(`${feed.name} ${feed.url}: ${e.message}`);
     }
   }
   await db.run('UPDATE scan_runs SET finished_at=?, found=?, added=?, notes=? WHERE id=?',
     [now(), found, added, notes.join(' | '), runId]);
-  return { found, added, notes, sources: urls.length };
+  return { found, added, notes, sources: feeds.length };
 }
 
 // ---------------- API ----------------
@@ -748,7 +850,7 @@ async function api(req, res, url) {
   }
   if (p === '/api/scan-status' && method === 'GET') {
     const last = await one(db, 'SELECT * FROM scan_runs ORDER BY started_at DESC LIMIT 1');
-    return sendJson(res, 200, { last_scan: last, feeds_configured: String(process.env.JOB_FEED_URLS || '').split(',').filter(s => s.trim()).length });
+    return sendJson(res, 200, { last_scan: last, feeds_configured: (process.env.DISABLE_DEFAULT_FEEDS === '1' ? 0 : DEFAULT_FEEDS.length) + String(process.env.JOB_FEED_URLS || '').split(',').filter(s => s.trim()).length });
   }
 
   return fail(res, 404, 'Not found.');

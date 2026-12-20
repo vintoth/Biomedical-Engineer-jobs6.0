@@ -175,8 +175,8 @@ server log — real users could not verify or reset. Configure email before
 inviting users.
 
 ### 5. Twice-daily job scan — GitHub Actions (free)
-The workflow `.github/workflows/job-scan.yml` already runs at 09:00 and
-21:00 India time. In your GitHub repo → **Settings → Secrets and variables
+The workflow `.github/workflows/job-scan.yml` already runs automatically at 8:00 AM and
+12:00 noon India time (02:30 and 06:30 UTC). In your GitHub repo → **Settings → Secrets and variables
 → Actions**, add:
 - `PORTAL_URL` = your site URL
 - `CRON_SECRET` = the same value as on Render
@@ -194,8 +194,15 @@ trust, email delivery and Google ranking.
 
 ## Job feeds — getting real listings honestly
 
-The scan reads **RSS or JSON feeds you are allowed to use**, configured in
-`JOB_FEED_URLS` (comma-separated). Good sources:
+The scan runs automatically twice a day (8:00 AM and 12:00 noon India time)
+and reads **built-in verified public feeds** by default: medical-device
+company career feeds via the Jobs Every Hour free API (Medtronic, GE
+HealthCare, Abbott, Baxter, Danaher, Cleveland Clinic, Mayo Clinic and
+more), Intuitive via the SmartRecruiters public API, Dev Global Jobs search
+API — each job keeps its source name and original link, and
+only biomedical-relevant titles are imported (India/Gulf jobs first).
+`JOB_FEED_URLS` (comma-separated RSS/JSON) adds more feeds;
+`DISABLE_DEFAULT_FEEDS=1` turns the built-ins off. Good extra sources:
 - Hospital/company career pages that publish RSS/JSON feeds.
 - Partner job APIs you have an agreement/key for.
 - Your own employer-posted jobs (built in — no feed needed).

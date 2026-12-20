@@ -20,7 +20,7 @@ function startServer() {
   server = spawn('node', ['server.mjs'], {
     cwd: ROOT,
     env: { ...process.env, PORT: String(PORT), SQLITE_PATH: path.join(tmp, 'test.sqlite'),
-      CRON_SECRET: 'test-secret-123', NODE_ENV: 'test', APP_URL: BASE },
+      CRON_SECRET: 'test-secret-123', NODE_ENV: 'test', APP_URL: BASE , DISABLE_DEFAULT_FEEDS: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return new Promise((resolve, reject) => {
@@ -160,7 +160,7 @@ test('full candidate + employer flow with persistence', async () => {
   r = await anon(`/api/files/${profile.resume_file_id}`);
   assert.equal(r.status, 403);
 
-  // scan endpoint requires secret; with secret it runs honestly (no feeds configured)
+  // scan endpoint requires secret; defaults disabled in test, so no feeds run
   r = await anon('/api/admin/scan', { method: 'POST' });
   assert.equal(r.status, 403);
   r = await anon('/api/admin/scan', { method: 'POST', headers: { 'x-cron-secret': 'test-secret-123' } });
