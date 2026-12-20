@@ -1177,7 +1177,8 @@ async function api(req, res, url) {
 // ---------------- static site + SEO files ----------------
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
+  '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json' };
 
 const sendHtml = (res, status, html) => {
   res.writeHead(status, {
@@ -1188,6 +1189,61 @@ const sendHtml = (res, status, html) => {
   });
   return res.end(html);
 };
+
+
+// App icon PNGs generated in code (purple rounded square + white pulse line).
+import zlib from 'node:zlib';
+function crc32(buf) {
+  let table = crc32.table;
+  if (!table) {
+    table = crc32.table = [];
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      table[n] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (const b of buf) crc = table[(crc ^ b) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type), data]);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([len, body, crc]);
+}
+function appIconPng(size) {
+  const raw = Buffer.alloc(size * (size * 4 + 1));
+  const pulse = [[0.15,0.55],[0.33,0.55],[0.41,0.30],[0.55,0.70],[0.64,0.55],[0.85,0.55]];
+  const distToSeg = (x,y,x1,y1,x2,y2) => {
+    const dx=x2-x1, dy=y2-y1; const t=Math.max(0,Math.min(1,((x-x1)*dx+(y-y1)*dy)/(dx*dx+dy*dy)));
+    return Math.hypot(x-(x1+t*dx), y-(y1+t*dy));
+  };
+  for (let y = 0; y < size; y++) {
+    const row = y * (size * 4 + 1);
+    for (let x = 0; x < size; x++) {
+      const u = x / size, v = y / size;
+      let d = 1;
+      for (let i = 0; i < pulse.length - 1; i++)
+        d = Math.min(d, distToSeg(u, v, ...pulse[i], ...pulse[i+1]));
+      const white = d < 0.045;
+      const o = row + 1 + x * 4;
+      raw[o] = white ? 255 : 124; raw[o+1] = white ? 255 : 58;
+      raw[o+2] = white ? 255 : 237; raw[o+3] = 255;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([137,80,78,71,13,10,26,10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+const iconCache = new Map();
 
 // Honest live counts for the hero (open, non-sample jobs only).
 async function jobStats() {
@@ -1313,6 +1369,13 @@ async function serveStatic(req, res, url) {
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
     });
     return res.end(await homepageHtml(req));
+  }
+  const iconMatch = url.pathname.match(/^\/icon-(192|512)\.png$/);
+  if (iconMatch) {
+    const size = Number(iconMatch[1]);
+    if (!iconCache.has(size)) iconCache.set(size, appIconPng(size));
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+    return res.end(iconCache.get(size));
   }
   const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\//, '');
   const filePath = path.join(ROOT, 'public', rel);

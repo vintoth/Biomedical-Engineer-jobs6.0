@@ -1174,3 +1174,27 @@ async function route() {
 }
 window.addEventListener('hashchange', route);
 loadMe().then(route);
+
+// Installable app (PWA): register service worker + install button for every visitor.
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstall = e;
+  const btn = document.getElementById('installAppBtn');
+  if (btn) btn.hidden = false;
+});
+document.getElementById('installAppBtn')?.addEventListener('click', async () => {
+  if (!deferredInstall) return;
+  deferredInstall.prompt();
+  await deferredInstall.userChoice.catch(() => null);
+  deferredInstall = null;
+  const btn = document.getElementById('installAppBtn');
+  if (btn) btn.hidden = true;
+});
+window.addEventListener('appinstalled', () => {
+  const btn = document.getElementById('installAppBtn');
+  if (btn) btn.hidden = true;
+});
