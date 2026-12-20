@@ -9,7 +9,7 @@ let unreadNotifications = 0;
 let myAlertCount = 0;
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
-  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  ({ '&': '&', '<': '&lt;', '>': '&gt;', '"': '"', "'": ''' }[c]));
 const fmtDate = (ms) => ms ? new Date(ms).toLocaleDateString('en-GB',
   { day: 'numeric', month: 'short', year: 'numeric' }) : 'Not stated';
 const isToday = (ms) => { const d = new Date(ms), t = new Date();
@@ -247,6 +247,14 @@ function renderTopActions() {
     location.hash = '#/'; toast('Signed out.');
   });
 }
+function instagramSidebarCard() {
+  return `<section class="card profile-card" style="text-align:left;padding:16px">
+    <h3 style="margin:0 0 4px;font-size:16px;">Biomedical Learning Hub</h3>
+    <p class="small muted" style="margin:0 0 8px;">For more biomedical-related videos or job inquiries, please follow this page.</p>
+    <p style="margin:0 0 10px;"><a href="https://www.instagram.com/biomedicallearninghub" target="_blank" rel="noopener noreferrer" style="color:var(--blue);font-weight:600;">@biomedicallearninghub</a></p>
+    <a class="btn secondary block small-btn" href="https://www.instagram.com/biomedicallearninghub" target="_blank" rel="noopener noreferrer">Instagram Profile Link</a>
+  </section>`;
+}
 function profileSidebar(counts) {
   if (!me) return `<aside class="sidebar"><section class="card profile-card">
     <div class="profile-cover"></div>
@@ -277,7 +285,7 @@ function profileSidebar(counts) {
     </div>` : ''}
     <p style="margin-top:12px"><a class="btn secondary small-btn" href="#/profile">View / edit profile</a></p>
     ${onboardingChecklist(p)}
-  </section></aside>`;
+  </section>${instagramSidebarCard()}</aside>`;
 }
 
 function onboardingChecklist(p) {
@@ -336,7 +344,7 @@ function quickFilterBar(f = {}, countries = [], locations = []) {
         ${CATEGORIES.map(c => `<option ${f.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
       </select></div>
     <div><label>💼 Experience</label>${experienceSelect(f)}</div>
-    <div><label>&nbsp;</label><button class="btn ghost small-btn" type="button" data-clear-filters>Clear filters</button></div>
+    <div><label> </label><button class="btn ghost small-btn" type="button" data-clear-filters>Clear filters</button></div>
   </form>`;
 }
 function bindQuickFilters(root, onChange) {
@@ -1171,7 +1179,7 @@ async function pageNotifications() {
   if (!me) { location.hash = '#/signin?next=/notifications'; return; }
   const r = await api('/api/notifications');
   app.innerHTML = `<section class="card"><h1>Job alert notifications</h1>
-    <p class="muted">New jobs matching your resume (75%+) or your saved job alerts appear here after each scan (8 AM &amp; 12 noon IST). Email alerts also arrive when email is configured.</p>
+    <p class="muted">New jobs matching your resume (75%+) or your saved job alerts appear here after each scan (8 AM & 12 noon IST). Email alerts also arrive when email is configured.</p>
     ${r.notifications.length ? r.notifications.map(n => `
       <article class="card job-card" style="${n.read_at ? 'opacity:.75' : 'border-left:4px solid var(--blue)'}">
         <div class="job-top"><div>
