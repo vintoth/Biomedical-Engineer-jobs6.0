@@ -1373,10 +1373,10 @@ async function homepageHtml(req) {
     `<meta property="og:image" content="${base}/og-image.png">\\n` +
     `<meta name="twitter:image" content="${base}/og-image.png">\\n</head>`);
   const fallback = `<section class="hero">
-    <h1>Sign in to Biomedical Job Portal</h1>
-    <p>Sign in with your email and password, or create a free account to access biomedical engineering jobs, profiles and applications.</p>
-    <p><a class="btn" href="/#/signin">Sign in</a>
-    <a class="btn secondary" href="/#/signup">Create free account</a></p>
+    <h1>Register to access Biomedical Job Portal</h1>
+    <p>Create an account with your email and password to access biomedical engineering jobs, profiles and applications. Your signed-in session can remain active for 30 days.</p>
+    <p><a class="btn" href="/#/signup">Create free account</a>
+    <a class="btn secondary" href="/#/signin">Already registered? Sign in</a></p>
   </section>`;
   return html.replace('<p class="loading">Loading…</p>', fallback);
 }
@@ -1396,7 +1396,7 @@ async function serveStatic(req, res, url) {
       const jobId = cleanPath.startsWith('/jobs/') ? cleanPath.slice('/jobs/'.length) : '';
       const target = cleanPath === '/jobs' ? '#/jobs'
         : (/^[0-9a-f-]{36}$/i.test(jobId) ? '#/job/' + jobId : '#/jobs');
-      res.writeHead(302, { Location: '/#/signin?next=' + encodeURIComponent(target), 'Cache-Control': 'no-store' });
+      res.writeHead(302, { Location: '/#/signup?next=' + encodeURIComponent(target), 'Cache-Control': 'no-store' });
       return res.end();
     }
   }
