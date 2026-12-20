@@ -592,7 +592,47 @@ async function api(req, res, url) {
   };
 
   if (p === '/api/health') return sendJson(res, 200, { ok: true, db: db.kind, time: now() });
-  if (p === '/api/me') return sendJson(res, 200, { user: publicUser(user) });
+  const adminEmails = (process.env.ADMIN_EMAILS || 'vinothvinoth34474@gmail.com')
+    .split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+  const isAdmin = !!user && (user.role === 'admin' || adminEmails.includes(String(user.email).toLowerCase()));
+  if (p === '/api/me') return sendJson(res, 200, { user: publicUser(user), is_admin: isAdmin });
+  if (p === '/api/track' && method === 'POST') {
+    const b = await readBody(req).catch(() => ({}));
+    await db.run('INSERT INTO page_views (id,path,user_id,created_at) VALUES (?,?,?,?)',
+      [crypto.randomUUID(), clean(b.path, 120) || '/', user?.id || null, now()]).catch(() => {});
+    return sendJson(res, 200, { ok: true });
+  }
+  if (p === '/api/admin/report' && method === 'GET') {
+    if (!requireUser()) return;
+    if (!isAdmin) return fail(res, 403, 'Admin only.');
+    const dayMs = 24 * 60 * 60 * 1000;
+    const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
+    const count = async (sql, args = []) => Number((await one(db, sql, args))?.c || 0);
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const from = startToday.getTime() - i * dayMs;
+      const to = from + dayMs;
+      days.push({
+        date: new Date(from).toISOString().slice(0, 10),
+        visits: await count('SELECT COUNT(*) AS c FROM page_views WHERE created_at>=? AND created_at<?', [from, to]),
+        logins: await count('SELECT COUNT(*) AS c FROM sessions WHERE created_at>=? AND created_at<?', [from, to]),
+        signups: await count('SELECT COUNT(*) AS c FROM users WHERE created_at>=? AND created_at<?', [from, to]),
+        applications: await count('SELECT COUNT(*) AS c FROM applications WHERE created_at>=? AND created_at<?', [from, to]),
+      });
+    }
+    return sendJson(res, 200, {
+      today: days[days.length - 1],
+      days,
+      totals: {
+        users: await count('SELECT COUNT(*) AS c FROM users'),
+        candidates: await count("SELECT COUNT(*) AS c FROM users WHERE role='candidate'"),
+        employers: await count("SELECT COUNT(*) AS c FROM users WHERE role='employer'"),
+        applications: await count('SELECT COUNT(*) AS c FROM applications'),
+        jobs: await count("SELECT COUNT(*) AS c FROM jobs WHERE status='open' AND is_sample=0"),
+        visits: await count('SELECT COUNT(*) AS c FROM page_views'),
+      },
+    });
+  }
 
   // ----- auth -----
   if (p === '/api/auth/register' && method === 'POST') {

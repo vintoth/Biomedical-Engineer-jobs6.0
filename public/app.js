@@ -191,7 +191,7 @@ function renderPaged(el, items, renderItem = jobCard, emptyHtml = '') {
 }
 
 async function loadMe() {
-  try { me = (await api('/api/me')).user; } catch { me = null; }
+  try { const r = await api('/api/me'); me = r.user; window.__isAdmin = !!r.is_admin; } catch { me = null; }
   if (me?.role === 'candidate') {
     try { myProfile = (await api('/api/profile')).profile; } catch { myProfile = null; }
   }
@@ -218,6 +218,7 @@ function renderTopActions() {
   const name = myProfile?.full_name || myCompany?.name || me.email;
   const photo = myProfile?.photo_file_id || myCompany?.logo_file_id;
   el.innerHTML = `
+    ${window.__isAdmin ? '<a class="btn small-btn" href="#/admin">Admin report</a>' : ''}
     ${me.role === 'employer' ? '<a class="btn small-btn" href="#/post-job">Post a job</a>' : ''}
     <a class="btn ghost small-btn" href="#/notifications" title="Job alert notifications">🔔 Alerts${unreadNotifications ? ` (${unreadNotifications})` : ''}</a>
     <a href="#/${me.role === 'employer' ? 'employer' : 'profile'}" title="My profile">${avatarHtml(photo, name, me.email)}</a>
@@ -1165,6 +1166,7 @@ async function route() {
     if (seg[0] === 'company' && seg[1]) return await pageCompany(seg[1]);
     if (seg[0] === 'messages') return await pageMessages();
     if (seg[0] === 'notifications') return await pageNotifications();
+    if (seg[0] === 'admin') return await pageAdmin();
     if (seg[0] === 'privacy' || seg[0] === 'terms' || seg[0] === 'about') return pageStatic(seg[0]);
     app.innerHTML = '<section class="card"><h1>Page not found</h1><p><a href="#/">Go home</a></p></section>';
   } catch (err) {
@@ -1198,3 +1200,29 @@ window.addEventListener('appinstalled', () => {
   const btn = document.getElementById('installAppBtn');
   if (btn) btn.hidden = true;
 });
+
+async function pageAdmin() {
+  if (!me) { location.hash = '#/signin'; return; }
+  let r;
+  try { r = await api('/api/admin/report'); }
+  catch (e) { app.innerHTML = `<section class="card"><h1>Admin report</h1><div class="error-box">${esc(e.message)}</div></section>`; return; }
+  const t = r.today, tot = r.totals;
+  app.innerHTML = `<section class="card"><h1>Admin report</h1>
+    <p class="muted">Only you can see this page.</p>
+    <div class="stats-row">
+      <div class="stat"><strong>${t.visits}</strong><span>Visits today</span></div>
+      <div class="stat"><strong>${t.logins}</strong><span>Logins today</span></div>
+      <div class="stat"><strong>${t.signups}</strong><span>New signups today</span></div>
+      <div class="stat"><strong>${t.applications}</strong><span>Applications today</span></div>
+    </div>
+    <h2>Last 7 days</h2>
+    <table class="report-table"><thead><tr><th>Date</th><th>Visits</th><th>Logins</th><th>Signups</th><th>Applications</th></tr></thead>
+    <tbody>${r.days.map((d) => `<tr><td>${esc(d.date)}</td><td>${d.visits}</td><td>${d.logins}</td><td>${d.signups}</td><td>${d.applications}</td></tr>`).join('')}</tbody></table>
+    <h2>Totals</h2>
+    <p>Users: <strong>${tot.users}</strong> (candidates ${tot.candidates}, employers ${tot.employers}) ·
+    Applications: <strong>${tot.applications}</strong> · Open jobs: <strong>${tot.jobs}</strong> · All visits: <strong>${tot.visits}</strong></p>
+  </section>`;
+}
+// Count one visit per page load (no personal data stored).
+fetch('/api/track', { method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ path: location.hash || '/' }) }).catch(() => {});
