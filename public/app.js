@@ -282,15 +282,7 @@ function profileSidebar(counts) {
     <p style="margin-top:12px"><a class="btn secondary small-btn" href="#/profile">View / edit profile</a></p>
     ${onboardingChecklist(p)}
   </section>
-  <section class="card insta-promo" aria-label="Biomedical Learning Hub on Instagram">
-    <div class="insta-promo-brand">
-      <span class="insta-promo-icon" aria-hidden="true">◎</span>
-      <div><h3>Biomedical Learning Hub</h3><p>Biomedical knowledge • Learning • Community</p></div>
-    </div>
-    <p>For more biomedical-related videos or job inquiries, please follow this page.</p>
-    <a class="insta-promo-handle" href="https://www.instagram.com/biomedicallearninghub/" target="_blank" rel="noopener noreferrer">@biomedicallearninghub ↗</a>
-    <a class="btn insta-promo-button" href="https://www.instagram.com/biomedicallearninghub/" target="_blank" rel="noopener noreferrer">◎ Instagram Profile Link</a>
-  </section></aside>`;
+</aside>`;
 }
 
 function onboardingChecklist(p) {
@@ -743,10 +735,10 @@ async function pageDashboard() {
           <div class="blh-profile-cover"></div>
           <img class="blh-profile-logo" src="/biomedical-learning-hub-logo.svg" alt="Biomedical Learning Hub logo">
           <div class="blh-profile-copy">
-            <p class="blh-eyebrow">BIOMEDICAL COMMUNITY</p>
-            <h2>Biomedical Learning Hub</h2>
+            <p class="blh-eyebrow">LEARN • GROW • SUCCEED</p>
+            <h2>BIOMEDICAL LEARNING HUB</h2>
             <p class="blh-handle">@biomedicallearninghub</p>
-            <p class="blh-bio">Learn • Grow • Succeed<br>Building skilled biomedical engineers.<br>Practical knowledge · Hospital exposure · Medical technology · Career guidance.</p>
+            <p class="blh-bio">BUILDING SKILLED BIOMEDICAL ENGINEERS.<br>Practical Knowledge · Hospital Exposure<br>Medical Technology · Career Guidance.</p>
             <a class="blh-follow-btn" href="https://www.instagram.com/biomedicallearninghub/" target="_blank" rel="noopener noreferrer">View Instagram Profile ↗</a>
           </div>
         </section>
