@@ -1386,16 +1386,16 @@ async function serveStatic(req, res, url) {
 
   // Public files required to render the sign-in / registration screens.
   // All content pages (including SEO job URLs and company pages) require a session.
-  const isPublicAsset = /\\.(?:css|js|svg|png|jpe?g|webp|ico|webmanifest|txt)$/i.test(url.pathname);
+  const isPublicAsset = ['.css', '.js', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.ico', '.webmanifest', '.txt']
+    .includes(path.extname(url.pathname).toLowerCase());
   const isAppShell = url.pathname === '/' || url.pathname === '/index.html';
   if (!isPublicAsset && !isAppShell) {
     const signedIn = await currentUser(req);
     if (!signedIn) {
-      const target = url.pathname === '/jobs' || url.pathname === '/jobs/'
-        ? '#/jobs'
-        : (url.pathname.match(/^\\/jobs\\/([0-9a-f-]{36})\\/?$/)
-          ? '#/job/' + url.pathname.match(/^\\/jobs\\/([0-9a-f-]{36})\\/?$/)[1]
-          : '#/jobs');
+      const cleanPath = url.pathname.replace(/\\/$/, '');
+      const jobId = cleanPath.startsWith('/jobs/') ? cleanPath.slice('/jobs/'.length) : '';
+      const target = cleanPath === '/jobs' ? '#/jobs'
+        : (/^[0-9a-f-]{36}$/i.test(jobId) ? '#/job/' + jobId : '#/jobs');
       res.writeHead(302, { Location: '/#/signin?next=' + encodeURIComponent(target), 'Cache-Control': 'no-store' });
       return res.end();
     }
