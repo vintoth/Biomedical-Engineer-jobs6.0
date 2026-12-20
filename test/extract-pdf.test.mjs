@@ -88,7 +88,7 @@ test('ATS resume is a real PDF and complete profile scores 90+', () => {
   assert.match(pdf.toString('latin1'), /WORK EXPERIENCE/);
   assert.ok(atsScore(profile).score >= 90, `score ${atsScore(profile).score}`);
   // selectable text: our own extractor can read it back
-  assert.match(extractResumeText(pdf, 'ats.pdf', 'application/pdf'), /VINOTH KUMAR/);
+  assert.match(extractResumeText(pdf, 'ats.pdf', 'application/pdf'), /Vinoth Kumar/);
 });
 
 test('LibreOffice-style subset-font PDF decodes via ToUnicode CMaps', async () => {
