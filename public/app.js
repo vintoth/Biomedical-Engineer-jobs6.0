@@ -1260,11 +1260,12 @@ async function pageAdmin() {
   app.innerHTML = `<section class="card"><h1>Admin report</h1>
     <p class="muted">Only you can see this page.</p>
     <div class="stats-row">
-      <div class="stat"><strong>${t.visits}</strong><span>Visits today</span></div>
-      <div class="stat"><strong>${t.logins}</strong><span>Logins today</span></div>
-      <div class="stat"><strong>${t.signups}</strong><span>New signups today</span></div>
-      <div class="stat"><strong>${t.applications}</strong><span>Applications today</span></div>
+      <button class="stat" type="button" data-admin-list="visitors"><strong>${t.visits}</strong><span>Visits today — tap to see who</span></button>
+      <button class="stat" type="button" data-admin-list="logins"><strong>${t.logins}</strong><span>Logins today — tap to see emails</span></button>
+      <button class="stat" type="button" data-admin-list="signups"><strong>${t.signups}</strong><span>New signups today — tap to see emails</span></button>
+      <button class="stat" type="button" data-admin-list="applications"><strong>${t.applications}</strong><span>Applications today — tap to see who</span></button>
     </div>
+    <div id="adminList"></div>
     <h2>Last 7 days</h2>
     <table class="report-table"><thead><tr><th>Date</th><th>Visits</th><th>Logins</th><th>Signups</th><th>Applications</th></tr></thead>
     <tbody>${r.days.map((d) => `<tr><td>${esc(d.date)}</td><td>${d.visits}</td><td>${d.logins}</td><td>${d.signups}</td><td>${d.applications}</td></tr>`).join('')}</tbody></table>
@@ -1272,6 +1273,23 @@ async function pageAdmin() {
     <p>Users: <strong>${tot.users}</strong> (candidates ${tot.candidates}, employers ${tot.employers}) ·
     Applications: <strong>${tot.applications}</strong> · Open jobs: <strong>${tot.jobs}</strong> · All visits: <strong>${tot.visits}</strong></p>
   </section>`;
+  const fmtWhen = (ts) => ts ? new Date(Number(ts)).toLocaleString() : '';
+  const lists = {
+    visitors: ['Recent visitors', (r.recent?.visitors || []).map((v) =>
+      `<li><strong>${esc(v.name || 'Guest visitor')}</strong>${v.email ? ' · ' + esc(v.email) : ''} · ${esc(v.path || '/')} · <span class="muted">${esc(fmtWhen(v.created_at))}</span></li>`)],
+    logins: ['Recent logins', (r.recent?.logins || []).map((v) =>
+      `<li><strong>${esc(v.name || '')}</strong> · ${esc(v.email || '')} · ${esc(v.role || '')} · <span class="muted">${esc(fmtWhen(v.created_at))}</span></li>`)],
+    signups: ['Recent signups', (r.recent?.signups || []).map((v) =>
+      `<li><strong>${esc(v.name || '')}</strong> · ${esc(v.email || '')} · ${esc(v.role || '')} · <span class="muted">${esc(fmtWhen(v.created_at))}</span></li>`)],
+    applications: ['Recent applications', (r.recent?.applications || []).map((v) =>
+      `<li><strong>${esc(v.name || '')}</strong> · ${esc(v.email || '')} → ${esc(v.title || '')} at ${esc(v.company || '')} · ${esc(v.status || '')} · <span class="muted">${esc(fmtWhen(v.created_at))}</span></li>`)],
+  };
+  document.querySelectorAll('[data-admin-list]').forEach((btn) => btn.addEventListener('click', () => {
+    const [title, items] = lists[btn.dataset.adminList] || ['', []];
+    document.getElementById('adminList').innerHTML =
+      `<h2>${esc(title)}</h2>` + (items.length ? `<ul class="admin-list">${items.join('')}</ul>` : '<p class="muted">Nothing yet.</p>');
+    document.getElementById('adminList').scrollIntoView({ behavior: 'smooth' });
+  }));
 }
 // Count one visit per page load (no personal data stored).
 fetch('/api/track', { method: 'POST', headers: { 'content-type': 'application/json' },

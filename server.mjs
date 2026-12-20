@@ -627,7 +627,20 @@ async function api(req, res, url) {
         applications: await count('SELECT COUNT(*) AS c FROM applications WHERE created_at>=? AND created_at<?', [from, to]),
       });
     }
+    const recentVisitors = await db.query(
+      `SELECT pv.created_at, pv.path, u.name, u.email FROM page_views pv
+       LEFT JOIN users u ON u.id = pv.user_id ORDER BY pv.created_at DESC LIMIT 50`);
+    const recentLogins = await db.query(
+      `SELECT s.created_at, u.name, u.email, u.role FROM sessions s
+       JOIN users u ON u.id = s.user_id ORDER BY s.created_at DESC LIMIT 50`);
+    const recentSignups = await db.query(
+      `SELECT created_at, name, email, role FROM users ORDER BY created_at DESC LIMIT 50`);
+    const recentApplications = await db.query(
+      `SELECT a.created_at, a.status, u.name, u.email, j.title, j.company
+       FROM applications a JOIN users u ON u.id = a.candidate_id
+       JOIN jobs j ON j.id = a.job_id ORDER BY a.created_at DESC LIMIT 50`);
     return sendJson(res, 200, {
+      recent: { visitors: recentVisitors, logins: recentLogins, signups: recentSignups, applications: recentApplications },
       today: days[days.length - 1],
       days,
       totals: {
