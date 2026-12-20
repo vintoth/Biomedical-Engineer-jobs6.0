@@ -1311,6 +1311,17 @@ async function route() {
   const [pathPart, queryPart] = hash.slice(1).split('?');
   const params = new URLSearchParams(queryPart || '');
   const seg = pathPart.split('/').filter(Boolean);
+
+  // Login wall: only authentication and legal-information pages are public.
+  // Every dashboard, job, company and profile route requires a valid session.
+  const publicRoutes = new Set(['signin', 'signup', 'forgot', 'reset', 'verify', 'privacy', 'terms', 'about']);
+  if (!me && (seg.length === 0 || !publicRoutes.has(seg[0]))) {
+    const next = seg.length === 0 ? '#/dashboard' : hash;
+    const signInParams = new URLSearchParams({ next });
+    location.hash = '#/signin?' + signInParams.toString();
+    return pageSignIn(signInParams);
+  }
+
   app.innerHTML = loadingHtml('Loading…'); armLoadingHint();
   try {
     if (seg.length === 0) {
