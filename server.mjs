@@ -839,6 +839,7 @@ async function api(req, res, url) {
     const bucket = clean(url.searchParams.get('bucket'), 20); // today | previous | all
     const experience = clean(url.searchParams.get('experience'), 20); // fresher | 1-3 | 3-5 | 5+
     const sort = clean(url.searchParams.get('sort'), 20);
+    const limit = Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 500));
     let rows = await db.query("SELECT * FROM jobs WHERE status='open' ORDER BY posted_at DESC LIMIT 500");
     const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
     rows = rows.filter(j => {
@@ -873,7 +874,7 @@ async function api(req, res, url) {
     const countries = [...new Set((await db.query("SELECT DISTINCT country FROM jobs WHERE status='open' AND is_sample=0 AND country<>''"))
       .map(r => normalizeCountry(r.country)).filter(Boolean))].sort();
     const lastScan = await one(db, 'SELECT * FROM scan_runs ORDER BY started_at DESC LIMIT 1');
-    return sendJson(res, 200, { jobs: views, countries, last_scan: lastScan, stats: await jobStats() });
+    return sendJson(res, 200, { jobs: views.slice(0, limit), total: views.length, countries, last_scan: lastScan, stats: await jobStats() });
   }
   const jobMatch = p.match(/^\/api\/jobs\/([0-9a-f-]{36})$/);
   if (jobMatch && method === 'GET') {
@@ -1230,11 +1231,8 @@ async function homepageHtml(req) {
     <p><a class="btn" href="/jobs">Browse latest jobs</a>
     <a class="btn secondary" href="/#/register">Create free profile</a></p>
   </section>
-  ${latest.length ? `<section><h2>Latest biomedical jobs</h2><ul>${
-    latest.map(j => `<li><a href="/jobs/${escHtml(j.id)}">${escHtml(j.title)}</a> — ${escHtml(j.company)}${
-      [j.location, j.country].filter(Boolean).length
-        ? ' · ' + escHtml([j.location, j.country].filter(Boolean).join(', ')) : ''}</li>`).join('')
-  }</ul><p><a href="/jobs">See all jobs</a> · <a href="/companies">Companies hiring</a></p></section>` : ''}`;
+  <section><h2>Latest biomedical jobs</h2><p class="loading">Loading jobs…</p>
+  <p><a href="/jobs">See all jobs</a> · <a href="/companies">Companies hiring</a></p></section>`;
   return html.replace('<p class="loading">Loading…</p>', fallback);
 }
 

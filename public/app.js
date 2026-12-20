@@ -381,7 +381,7 @@ async function pageHome() {
   armLoadingHint();
   const sort = me?.role === 'candidate' ? 'match' : 'new';
   const loadHomeJobs = async (f = {}) => {
-    const { jobs, countries, last_scan, stats } = await fetchJobs({ sort, ...f });
+    const { jobs, countries, last_scan, stats } = await fetchJobs({ sort, limit: 60, ...f });
     const hc = document.getElementById('heroCounts');
     if (hc && stats) {
       hc.innerHTML = `<strong>${stats.india}</strong> India · <strong>${stats.gulf}</strong> Gulf · ` +
@@ -770,7 +770,7 @@ async function pageProfile() {
   app.innerHTML = `<h1>My profile</h1>
   ${profileDisplay(p, { email: me.email, phone: p.phone, edit: true, resume: true })}
   <div class="layout"><div>${profileSidebar()}</div>
-  <div id="profileEditArea">
+  <div id="profileEditArea" hidden>
     <section class="card">
       <h2>Photo & resume</h2>
       <div class="form-row">
@@ -826,7 +826,9 @@ async function pageProfile() {
   </div></div>`;
 
   document.getElementById('editProfileBtn')?.addEventListener('click', () => {
-    document.getElementById('profileEditArea')?.scrollIntoView({ behavior: 'smooth' });
+    const area = document.getElementById('profileEditArea');
+    if (area) area.hidden = false;
+    area?.scrollIntoView({ behavior: 'smooth' });
     document.getElementById('full_name')?.focus({ preventScroll: true });
   });
   document.getElementById('photoInput').addEventListener('change', async (e) => {
