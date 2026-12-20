@@ -1362,6 +1362,12 @@ async function homepageHtml(req) {
     latest = await db.query(
       "SELECT id,title,company,location,country FROM jobs WHERE status='open' AND is_sample=0 ORDER BY posted_at DESC LIMIT 20");
   } catch { /* DB hiccup: still serve the shell */ }
+  const fallbackJobs = latest.length
+    ? latest.map(j => `<article class="card job-card">
+        <h3><a href="/jobs/${escHtml(j.id)}">${escHtml(j.title)}</a></h3>
+        <p class="job-meta"><strong>${escHtml(j.company)}</strong> · ${escHtml(j.location || '')}${j.country ? ', ' + escHtml(j.country) : ''}</p>
+      </article>`).join('\\n')
+    : '<p class="muted">No open jobs are available right now. Please check again soon.</p>';
   const fallback = `<section class="hero">
     <h1>Biomedical Engineering Jobs in India, Gulf &amp; Worldwide</h1>
     <p>Find biomedical engineer, clinical engineering, medical equipment and field
@@ -1369,9 +1375,10 @@ async function homepageHtml(req) {
     Bahrain) and worldwide. Create a free profile, upload your resume, see your
     match percentage for every job and apply.</p>
     <p><a class="btn" href="/jobs">Browse latest jobs</a>
-    <a class="btn secondary" href="/#/register">Create free profile</a></p>
+    <a class="btn secondary" href="/#/signup">Create free profile</a></p>
   </section>
-  <section><h2>Latest biomedical jobs</h2><p class="loading">Loading jobs…</p>
+  <section><h2>Latest biomedical jobs</h2>
+  <div class="grid2">${fallbackJobs}</div>
   <p><a href="/jobs">See all jobs</a> · <a href="/companies">Companies hiring</a></p></section>`;
   return html.replace('<p class="loading">Loading…</p>', fallback);
 }
