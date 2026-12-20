@@ -23,6 +23,8 @@ function toast(msg) {
 async function api(path, opts = {}) {
   const r = await fetch(path, {
     method: opts.method || 'GET',
+    credentials: 'same-origin',
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
@@ -1316,10 +1318,12 @@ async function route() {
   // Every dashboard, job, company and profile route requires a valid session.
   const publicRoutes = new Set(['signin', 'signup', 'forgot', 'reset', 'verify', 'privacy', 'terms', 'about']);
   if (!me && (seg.length === 0 || !publicRoutes.has(seg[0]))) {
+    // First-time visitors must register before seeing any portal content.
+    // Returning users can choose Sign in from the registration screen.
     const next = seg.length === 0 ? '#/dashboard' : hash;
-    const signInParams = new URLSearchParams({ next });
-    location.hash = '#/signin?' + signInParams.toString();
-    return pageSignIn(signInParams);
+    const signUpParams = new URLSearchParams({ next });
+    location.hash = '#/signup?' + signUpParams.toString();
+    return pageSignUp(signUpParams);
   }
 
   app.innerHTML = loadingHtml('Loading…'); armLoadingHint();
