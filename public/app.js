@@ -190,6 +190,24 @@ function renderPaged(el, items, renderItem = jobCard, emptyHtml = '', pageSize =
   draw();
 }
 
+function pageButtons(el, page, totalPages, onPage) {
+  if (!el || totalPages <= 1) { if (el) el.innerHTML = ''; return; }
+  const nums = [];
+  for (let i = 1; i <= totalPages; i++) {
+    if (i === 1 || i === totalPages || Math.abs(i - page) <= 2) nums.push(i);
+    else if (nums[nums.length - 1] !== '…') nums.push('…');
+  }
+  el.innerHTML = `<nav class="pagination" aria-label="Job pages">
+    <button class="btn ghost small-btn" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>← Prev</button>
+    ${nums.map(n => n === '…' ? '<span class="muted">…</span>'
+      : `<button class="btn ${n === page ? '' : 'ghost'} small-btn" data-page="${n}" ${n === page ? 'aria-current="page"' : ''}>${n}</button>`).join('')}
+    <button class="btn ghost small-btn" data-page="${page + 1}" ${page >= totalPages ? 'disabled' : ''}>Next →</button>
+  </nav>`;
+  el.querySelectorAll('button[data-page]').forEach(b => b.addEventListener('click', () => {
+    const p = Number(b.dataset.page);
+    if (p >= 1 && p <= totalPages && p !== page) onPage(p);
+  }));
+}
 async function loadMe() {
   try { const r = await api('/api/me'); me = r.user; window.__isAdmin = !!r.is_admin; } catch { me = null; }
   if (me?.role === 'candidate') {
@@ -390,8 +408,8 @@ async function pageHome() {
   });
   armLoadingHint();
   const sort = me?.role === 'candidate' ? 'match' : 'new';
-  const loadHomeJobs = async (f = {}) => {
-    const { jobs, total, countries, locations, last_scan, stats } = await fetchJobs({ sort, limit: 60, offset: 0, ...f });
+  const loadHomeJobs = async (f = {}, page = 1) => {
+    const { jobs, total, countries, locations, last_scan, stats } = await fetchJobs({ sort, limit: 30, offset: (page - 1) * 30, ...f });
     const hc = document.getElementById('heroCounts');
     if (hc && stats) {
       hc.innerHTML = `<strong>${stats.india}</strong> India · <strong>${stats.gulf}</strong> Gulf · ` +
@@ -407,26 +425,15 @@ async function pageHome() {
     const list = document.getElementById('jobList');
     if (!list) return;
     const totalJobs = total ?? jobs.length;
+    const totalPages = Math.max(1, Math.ceil(totalJobs / 30));
     list.innerHTML =
-      `<p class="small muted">${last_scan ? `Job sources last scanned: ${fmtDate(last_scan.finished_at || last_scan.started_at)} (scan runs twice a day). ` : ''}Showing <span id="shownCount">${jobs.length}</span> of ${totalJobs} job(s).</p>` +
-      '<div id="latestJobs"></div>' +
-      (totalJobs > jobs.length ? `<p style="text-align:center"><button class="btn" id="loadMoreJobs" type="button">Show more jobs (${totalJobs - jobs.length} more)</button></p>` : '');
-    const allJobs = [...jobs];
-    const drawAll = () => renderPaged(document.getElementById('latestJobs'), allJobs, jobCard,
-      '<section class="card"><h3>No matching jobs</h3><p class="muted">Try another country, category or experience — or clear the filters to see all jobs.</p></section>', allJobs.length);
-    drawAll();
-    document.getElementById('loadMoreJobs')?.addEventListener('click', async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true; btn.textContent = 'Loading…';
-      try {
-        const more = await fetchJobs({ sort, limit: 60, offset: allJobs.length, ...f });
-        allJobs.push(...more.jobs);
-        drawAll();
-        const sc = document.getElementById('shownCount');
-        if (sc) sc.textContent = allJobs.length;
-        if (allJobs.length >= totalJobs) btn.remove();
-        else { btn.disabled = false; btn.textContent = `Show more jobs (${totalJobs - allJobs.length} more)`; }
-      } catch { btn.disabled = false; btn.textContent = 'Show more jobs'; }
+      `<p class="small muted">${last_scan ? `Job sources last scanned: ${fmtDate(last_scan.finished_at || last_scan.started_at)} (scan runs twice a day). ` : ''}${totalJobs} job(s) · page ${page} of ${totalPages} · 30 jobs per page.</p>` +
+      '<div id="latestJobs"></div><div id="homePages"></div>';
+    renderPaged(document.getElementById('latestJobs'), jobs, jobCard,
+      '<section class="card"><h3>No matching jobs</h3><p class="muted">Try another country, category or experience — or clear the filters to see all jobs.</p></section>', jobs.length || 30);
+    pageButtons(document.getElementById('homePages'), page, totalPages, (p) => {
+      loadHomeJobs(f, p);
+      document.getElementById('jobList')?.scrollIntoView({ behavior: 'smooth' });
     });
   };
   await loadHomeJobs();
@@ -445,10 +452,18 @@ async function pageJobs(params) {
     const qs = new URLSearchParams([...fd.entries()].filter(([, v]) => v && v !== 'All'));
     location.hash = '#/jobs?' + qs.toString();
   });
+  const totalPages = Math.max(1, Math.ceil(data.jobs.length / 30));
   document.getElementById('results').innerHTML =
-    `<p class="muted">${data.jobs.length} job(s) found${me?.role === 'candidate' && myProfile?.resume_file_id ? ' · match % is an estimate from your resume/profile keywords' : ''}</p><div id="searchJobs"></div>`;
-  renderPaged(document.getElementById('searchJobs'), data.jobs, jobCard,
-    '<section class="card"><h3>No matching jobs</h3><p class="muted">Try a broader keyword, another country, or clear filters. Create a job alert on your dashboard to be notified.</p></section>');
+    `<p class="muted">${data.jobs.length} job(s) found · 30 jobs per page${me?.role === 'candidate' && myProfile?.resume_file_id ? ' · match % is an estimate from your resume/profile keywords' : ''}</p><div id="searchJobs"></div><div id="searchPages"></div>`;
+  const drawSearch = (page) => {
+    renderPaged(document.getElementById('searchJobs'), data.jobs.slice((page - 1) * 30, page * 30), jobCard,
+      '<section class="card"><h3>No matching jobs</h3><p class="muted">Try a broader keyword, another country, or clear filters. Create a job alert on your dashboard to be notified.</p></section>', 30);
+    pageButtons(document.getElementById('searchPages'), page, totalPages, (p) => {
+      drawSearch(p);
+      document.getElementById('results')?.scrollIntoView({ behavior: 'smooth' });
+    });
+  };
+  drawSearch(1);
 }
 
 // ---------------- job detail (full screen) + apply next page ----------------
