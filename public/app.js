@@ -1306,28 +1306,39 @@ loadMe().then(route).catch((err) => {
   if (!location.hash || location.hash === '#/') route();
 });
 
-// Installable app (PWA): register service worker + install button for every visitor.
+// Installable app (PWA): register the worker and provide a helpful fallback
+// when the browser does not expose beforeinstallprompt (e.g. some mobile browsers).
+const installButton = document.getElementById('installAppBtn');
+const appIsInstalled = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+if (appIsInstalled && installButton) installButton.hidden = true;
+else if (installButton) installButton.hidden = false;
+
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch((err) => {
+      console.error('Service worker registration failed:', err);
+    });
+  });
 }
 let deferredInstall = null;
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   deferredInstall = e;
-  const btn = document.getElementById('installAppBtn');
-  if (btn) btn.hidden = false;
+  if (installButton) installButton.hidden = false;
 });
-document.getElementById('installAppBtn')?.addEventListener('click', async () => {
-  if (!deferredInstall) return;
-  deferredInstall.prompt();
-  await deferredInstall.userChoice.catch(() => null);
-  deferredInstall = null;
-  const btn = document.getElementById('installAppBtn');
-  if (btn) btn.hidden = true;
+installButton?.addEventListener('click', async () => {
+  if (deferredInstall) {
+    deferredInstall.prompt();
+    const choice = await deferredInstall.userChoice.catch(() => null);
+    deferredInstall = null;
+    if (choice?.outcome === 'accepted' && installButton) installButton.hidden = true;
+    return;
+  }
+  toast('To install: open Chrome ⋮ menu and choose “Install app” or “Add to Home screen”.');
 });
 window.addEventListener('appinstalled', () => {
-  const btn = document.getElementById('installAppBtn');
-  if (btn) btn.hidden = true;
+  if (installButton) installButton.hidden = true;
+  deferredInstall = null;
 });
 
 async function pageAdmin() {
