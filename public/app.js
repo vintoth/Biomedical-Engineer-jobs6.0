@@ -680,6 +680,12 @@ async function pageVerify(params) {
   }
 }
 
+function renderAlertRows(items = []) {
+  return items.length ? items.map(a => `<p class="small">${esc(a.keyword || "All jobs")} · ${esc(a.region || "All regions")} ${esc(a.country || "")}
+    <button class="btn ghost small-btn" type="button" data-del-alert="${a.id}">Delete</button></p>`).join("")
+    : '<p class="muted small">No alerts yet.</p>';
+}
+
 // ---------------- dashboard: 25% profile + 75% three columns ----------------
 async function pageDashboard() {
   if (!me) { location.hash = '#/signin?next=' + encodeURIComponent('#/dashboard'); return; }
@@ -708,10 +714,9 @@ async function pageDashboard() {
     <div class="layout">
       <div>${profileSidebar(mine.counts)}
         <details class="card job-alerts">
-          <summary><strong>Job alerts</strong><span class="muted small"> ${alerts.alerts.length ? `(${alerts.alerts.length} saved)` : "(set once)"}</span></summary>
+          <summary><strong>Job alerts</strong><span id="alertCount" class="muted small"> ${alerts.alerts.length ? `(${alerts.alerts.length} saved)` : "(set once)"}</span></summary>
           <div class="job-alerts-content">
-            ${alerts.alerts.length ? alerts.alerts.map(a => `<p class="small">${esc(a.keyword || "All jobs")} · ${esc(a.region || "All regions")} ${esc(a.country || "")}
-              <button class="btn ghost small-btn" data-del-alert="${a.id}">Delete</button></p>`).join("") : '<p class="muted small">No alerts yet.</p>'}
+            <div id="alertList">${renderAlertRows(alerts.alerts)}</div>
             <form id="alertForm">
               <label for="alertKeyword">Keyword</label><input id="alertKeyword" name="keyword" placeholder="ventilator, field service…">
               <label for="alertRegion">Region</label>
@@ -766,14 +771,44 @@ async function pageDashboard() {
       c.classList.toggle('dash-active', c.dataset.dashCol === btn.dataset.dashTab));
   }));
   document.querySelector('[data-dash-col="today"]')?.classList.add('dash-active');
+  const alertDetails = app.querySelector('.job-alerts');
+  const refreshAlertList = (items) => {
+    myAlertCount = items.length;
+    document.getElementById('alertCount').textContent = items.length ? `(${items.length} saved)` : '(set once)';
+    document.getElementById('alertList').innerHTML = renderAlertRows(items);
+  };
   document.getElementById('alertForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    await api('/api/alerts', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
-    toast('Job alert created.'); pageDashboard();
+    const form = e.currentTarget;
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    try {
+      await api('/api/alerts', { method: 'POST', body: Object.fromEntries(new FormData(form)) });
+      const updated = await api('/api/alerts');
+      refreshAlertList(updated.alerts || []);
+      form.reset();
+      alertDetails.open = false;
+      toast('Job alert created.');
+    } catch (err) {
+      toast(err.message || 'Could not create job alert.');
+    } finally {
+      submit.disabled = false;
+    }
   });
-  app.querySelectorAll('[data-del-alert]').forEach(btn => btn.addEventListener('click', async () => {
-    await api('/api/alerts/' + btn.dataset.delAlert, { method: 'DELETE' }); pageDashboard();
-  }));
+  app.querySelector('#alertList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-del-alert]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      await api('/api/alerts/' + btn.dataset.delAlert, { method: 'DELETE' });
+      const updated = await api('/api/alerts');
+      refreshAlertList(updated.alerts || []);
+      toast('Job alert deleted.');
+    } catch (err) {
+      btn.disabled = false;
+      toast(err.message || 'Could not delete job alert.');
+    }
+  });
 }
 
 // LinkedIn-familiar professional profile display (original design/branding).
