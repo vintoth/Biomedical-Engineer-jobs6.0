@@ -56,6 +56,23 @@ function verifyPassword(password, stored) {
 const token = () => crypto.randomBytes(32).toString('hex');
 
 async function sendEmail(to, subject, text) {
+  // Brevo free plan: one verified sender address can email any recipient
+  // (300/day) without owning a domain. Preferred when configured.
+  const brevoKey = process.env.BREVO_API_KEY;
+  if (brevoKey) {
+    const fromRaw = process.env.EMAIL_FROM || '';
+    const m = fromRaw.match(/^(.*?)\s*<([^>]+)>$/);
+    const sender = m
+      ? { name: m[1].trim() || 'Biomedical Job Portal', email: m[2].trim() }
+      : { name: 'Biomedical Job Portal', email: fromRaw.trim() };
+    const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': brevoKey, 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text }),
+    });
+    if (!r.ok) throw new Error(`Email provider error ${r.status}`);
+    return { delivered: true };
+  }
   const key = process.env.RESEND_API_KEY;
   if (!key) {
     console.log(`[email not configured] To: ${to}\nSubject: ${subject}\n${text}\n`);
