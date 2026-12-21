@@ -1,13 +1,13 @@
-# Automatic twice-daily scan: morning 8:00 and afternoon 12:00 (noon) India time.
-name: Twice-daily job scan
+# Automatic job scan four times daily (UTC). Each source is queried at most once per hour.
+name: Four-times-daily job scan
 on:
   schedule:
-    - cron: "30 2 * * *"
-    - cron: "30 6 * * *"
+    - cron: "0 */6 * * *"
   workflow_dispatch: {}
 jobs:
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Trigger portal job scan
         env:
@@ -15,8 +15,10 @@ jobs:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           if [ -z "$PORTAL_URL" ] || [ -z "$CRON_SECRET" ]; then
-            echo "secrets not set yet - skipping."
-            exit 0
+            echo "::error::PORTAL_URL or CRON_SECRET repository secret is missing."
+            exit 1
           fi
-          curl -fsS -X POST "$PORTAL_URL/api/admin/scan" -H "x-cron-secret: $CRON_SECRET"
+          curl --retry 3 --retry-delay 10 --connect-timeout 15 --max-time 180 -fsS \
+            -X POST "$PORTAL_URL/api/admin/scan" \
+            -H "x-cron-secret: $CRON_SECRET"
           echo
