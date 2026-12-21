@@ -948,8 +948,8 @@ async function api(req, res, url) {
       if (category && category !== 'All' && j.category !== category) return false;
       if (type && type !== 'All' && j.job_type !== type) return false;
       if (!experienceMatches(parseExperience(j), experience)) return false;
-      if (bucket === 'today' && j.posted_at < startOfToday.getTime()) return false;
-      if (bucket === 'previous' && j.posted_at >= startOfToday.getTime()) return false;
+      if (bucket === 'today' && j.posted_at < startOfToday) return false;
+      if (bucket === 'previous' && j.posted_at >= startOfToday) return false;
       if (q) {
         const hay = `${j.title} ${j.company} ${j.location} ${j.country} ${j.category} ${j.keywords} ${j.description}`.toLowerCase();
         if (!q.split(/\s+/).every(w => hay.includes(w))) return false;
