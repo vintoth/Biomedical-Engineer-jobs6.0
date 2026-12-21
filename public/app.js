@@ -430,6 +430,10 @@ function filterBar(f = {}, countries = [], locations = []) {
 }
 async function fetchJobs(f = {}) {
   const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v && v !== 'All'));
+  if (f.bucket === 'today' || f.bucket === 'previous') {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    qs.set('tz', timeZone);
+  }
   return api('/api/jobs?' + qs.toString());
 }
 async function pageHome() {
