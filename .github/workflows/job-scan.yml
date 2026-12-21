@@ -1,24 +1,53 @@
-# Automatic job scan four times daily (UTC). Each source is queried at most once per hour.
-name: Four-times-daily job scan
+name: Automatic biomedical job scan
+
 on:
   schedule:
-    - cron: "0 */6 * * *"
-  workflow_dispatch: {}
+    # Run every 6 hours, around the clock (UTC).
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/job-scan.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: biomedical-job-scan
+  cancel-in-progress: false
+
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Trigger portal job scan
+      - name: Check required secrets
         env:
           PORTAL_URL: ${{ secrets.PORTAL_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           if [ -z "$PORTAL_URL" ] || [ -z "$CRON_SECRET" ]; then
-            echo "::error::PORTAL_URL or CRON_SECRET repository secret is missing."
+            echo "::error::Missing PORTAL_URL or CRON_SECRET in GitHub Actions repository secrets."
             exit 1
           fi
-          curl --retry 3 --retry-delay 10 --connect-timeout 15 --max-time 180 -fsS \
-            -X POST "$PORTAL_URL/api/admin/scan" \
-            -H "x-cron-secret: $CRON_SECRET"
+          echo "Portal URL and cron secret are configured."
+
+      - name: Trigger portal job scan
+        env:
+          PORTAL_URL: ${{ secrets.PORTAL_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          response_file="$(mktemp)"
+          status="$(curl --retry 4 --retry-all-errors --retry-delay 15 \
+            --connect-timeout 20 --max-time 240 \
+            -sS -o "$response_file" -w "%{http_code}" \
+            -X POST "${PORTAL_URL%/}/api/admin/scan" \
+            -H "x-cron-secret: $CRON_SECRET")"
+          cat "$response_file"
           echo
+          if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
+            echo "::error::Portal scan returned HTTP $status."
+            exit 1
+          fi
+          echo "Portal scan request completed with HTTP $status."
