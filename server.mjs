@@ -587,6 +587,29 @@ async function runScan() {
 }
 
 // ---------------- API ----------------
+function startOfDayEpochInTimeZone(timeZone) {
+  let formatter;
+  try {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+  } catch {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+  }
+  const now = new Date();
+  const parts = Object.fromEntries(formatter.formatToParts(now).map(p => [p.type, p.value]));
+  const year = Number(parts.year), month = Number(parts.month), day = Number(parts.day);
+  const wallClockAsUtc = Date.UTC(year, month - 1, day,
+    Number(parts.hour), Number(parts.minute), Number(parts.second));
+  const nowRounded = Math.floor(now.getTime() / 1000) * 1000;
+  const offsetMs = wallClockAsUtc - nowRounded;
+  return Date.UTC(year, month - 1, day) - offsetMs;
+}
+
 async function api(req, res, url) {
   const p = url.pathname;
   const method = req.method;
@@ -916,7 +939,8 @@ async function api(req, res, url) {
     const limit = Math.min(2000, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 2000));
     const offset = Math.max(0, parseInt(url.searchParams.get('offset'), 10) || 0);
     let rows = await db.query("SELECT * FROM jobs WHERE status='open' ORDER BY posted_at DESC LIMIT 2000");
-    const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
+    const timeZone = clean(url.searchParams.get('tz'), 80) || 'UTC';
+    const startOfToday = startOfDayEpochInTimeZone(timeZone);
     rows = rows.filter(j => {
       if (region && region !== 'All' && j.region !== region) return false;
       if (country && country !== 'All' && j.country !== country) return false;
