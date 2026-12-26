@@ -1387,16 +1387,16 @@ const iconCache = new Map();
 
 // Honest live counts for the hero (open, non-sample jobs only).
 async function jobStats() {
-  const rows = await db.query(
-    "SELECT region, COUNT(*) AS c, MAX(posted_at) AS latest FROM jobs WHERE status='open' AND is_sample=0 AND (deadline_at IS NULL OR deadline_at >= ?) GROUP BY region", [now()]);
+  const all = await db.query(
+    "SELECT * FROM jobs WHERE status='open' AND is_sample=0 AND (deadline_at IS NULL OR deadline_at >= ?)", [now()]);
+  const rows = all.filter(j => j.employer_id || isBiomedicalJob(j));
   const stats = { india: 0, gulf: 0, worldwide: 0, total: 0, last_updated: null };
   for (const r of rows) {
-    const c = Number(r.c) || 0;
-    if (r.region === 'India') stats.india = c;
-    else if (r.region === 'Gulf') stats.gulf = c;
-    else stats.worldwide += c;
-    stats.total += c;
-    const latest = Number(r.latest) || 0;
+    if (r.region === 'India') stats.india++;
+    else if (r.region === 'Gulf') stats.gulf++;
+    else stats.worldwide++;
+    stats.total++;
+    const latest = Number(r.posted_at) || 0;
     if (latest && (!stats.last_updated || latest > stats.last_updated)) stats.last_updated = latest;
   }
   const scan = await one(db, 'SELECT finished_at, started_at FROM scan_runs ORDER BY started_at DESC LIMIT 1').catch(() => null);
