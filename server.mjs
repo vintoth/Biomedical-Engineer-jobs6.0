@@ -342,7 +342,7 @@ async function importJobs(list, sourceName) {
 }
 
 // Job alerts: when a scan/import adds NEW jobs, notify candidate users whose
-// profile/resume match is >=75% and/or who saved a matching job alert.
+// profile/resume match is >=80% and/or who saved a matching job alert.
 // In-website notification always; email via Resend only when configured
 // (sendEmail logs and reports not-delivered otherwise). One notification
 // per user+job ever (UNIQUE + existence check), capped per scan.
@@ -372,7 +372,7 @@ async function notifyNewJobs(newJobs) {
     for (const cand of candidates) {
       if ((perUser.get(cand.id) || 0) >= 20) continue;
       const m = matchPercent(cand, job);
-      const byMatch = m && m.percent >= 75;
+      const byMatch = m && m.percent >= 80;
       const byAlert = (alertsByUser.get(cand.id) || []).some(a => alertMatches(a, job));
       if (!byMatch && !byAlert) continue;
       const exists = await one(db, 'SELECT id FROM notifications WHERE user_id=? AND job_id=?', [cand.id, job.id]);
@@ -553,6 +553,7 @@ async function runScan() {
     ...extraUrls.map(url => ({ name: (() => { try { return new URL(url).hostname; } catch { return url; } })(), kind: 'generic', url })),
   ];
   await db.run('INSERT INTO scan_runs (id,started_at,sources) VALUES (?,?,?)', [runId, now(), feeds.map(f => f.url).join(', ')]);
+  await db.run("UPDATE jobs SET status='closed', updated_at=? WHERE status='open' AND deadline_at IS NOT NULL AND deadline_at < ?", [now(), now()]).catch(() => {});
   let found = 0, added = 0;
   const newJobsAll = [];
   const notes = [];
@@ -625,12 +626,13 @@ async function api(req, res, url) {
   // Only account creation/sign-in/recovery, session bootstrap, health,
   // anonymous visit counting and secret-protected scheduled imports are public.
   const publicApiPaths = new Set([
-    '/api/health', '/api/me', '/api/track',
+    '/api/health', '/api/me', '/api/track', '/api/stats', '/api/jobs',
     '/api/auth/register', '/api/auth/login', '/api/auth/logout',
     '/api/auth/verify', '/api/auth/forgot', '/api/auth/reset',
     '/api/admin/scan', '/api/admin/import-jobs',
   ]);
-  if (!user && !publicApiPaths.has(p)) {
+  const isPublicJobDetail = method === 'GET' && /^\/api\/jobs\/[0-9a-f-]{36}$/i.test(p);
+  if (!user && !publicApiPaths.has(p) && !isPublicJobDetail) {
     return fail(res, 401, 'Please sign in with your email and password to continue.');
   }
 
@@ -942,6 +944,7 @@ async function api(req, res, url) {
     const timeZone = clean(url.searchParams.get('tz'), 80) || 'UTC';
     const startOfToday = startOfDayEpochInTimeZone(timeZone);
     rows = rows.filter(j => {
+      if (j.deadline_at && Number(j.deadline_at) < now()) return false;
       if (region && region !== 'All' && j.region !== region) return false;
       if (country && country !== 'All' && j.country !== country) return false;
       if (location && location !== 'All' && !(j.location || '').toLowerCase().includes(location.toLowerCase())) return false;
@@ -1369,7 +1372,7 @@ const iconCache = new Map();
 // Honest live counts for the hero (open, non-sample jobs only).
 async function jobStats() {
   const rows = await db.query(
-    "SELECT region, COUNT(*) AS c, MAX(posted_at) AS latest FROM jobs WHERE status='open' AND is_sample=0 GROUP BY region");
+    "SELECT region, COUNT(*) AS c, MAX(posted_at) AS latest FROM jobs WHERE status='open' AND is_sample=0 AND (deadline_at IS NULL OR deadline_at >= ?) GROUP BY region", [now()]);
   const stats = { india: 0, gulf: 0, worldwide: 0, total: 0, last_updated: null };
   for (const r of rows) {
     const c = Number(r.c) || 0;
@@ -1388,19 +1391,20 @@ async function jobStats() {
 // Homepage HTML with crawlable fallback content (h1, description, latest
 // job links) inside #app; the SPA replaces it as soon as it loads.
 async function homepageHtml(req) {
-  // Never place job titles, employers or listing details in the public HTML shell.
-  // The SPA sends signed-out visitors to the sign-in page before showing portal data.
+  // Visitors can browse jobs without an account; login is only for
+  // apply/profile/dashboard. Fallback stays generic for crawlers.
   const base = baseUrl(req);
   let html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   html = html.replace('</head>',
-    `<link rel="canonical" href="${base}/">\\n<meta property="og:url" content="${base}/">\\n` +
-    `<meta property="og:image" content="${base}/og-image.png">\\n` +
-    `<meta name="twitter:image" content="${base}/og-image.png">\\n</head>`);
+    `<link rel="canonical" href="${base}/">\n<meta property="og:url" content="${base}/">\n` +
+    `<meta property="og:image" content="${base}/og-image.png">\n` +
+    `<meta name="twitter:image" content="${base}/og-image.png">\n</head>`);
   const fallback = `<section class="hero">
-    <h1>Register to access Biomedical Job Portal</h1>
-    <p>Create an account with your email and password to access biomedical engineering jobs, profiles and applications. Your signed-in session can remain active for 30 days.</p>
-    <p><a class="btn" href="/#/signup">Create free account</a>
-    <a class="btn secondary" href="/#/signin">Already registered? Sign in</a></p>
+    <h1>Biomedical Engineering Jobs in India, Gulf &amp; Worldwide</h1>
+    <p>Browse biomedical engineer, clinical engineering, medical equipment and field
+    service jobs. Create a free profile to see your resume match % and apply.</p>
+    <p><a class="btn" href="/#/jobs">Browse latest jobs</a>
+    <a class="btn secondary" href="/#/signup">Create free profile</a></p>
   </section>`;
   return html.replace('<p class="loading">Loading…</p>', fallback);
 }
@@ -1408,22 +1412,8 @@ async function homepageHtml(req) {
 async function serveStatic(req, res, url) {
   const base = baseUrl(req);
 
-  // Public files required to render the sign-in / registration screens.
-  // All content pages (including SEO job URLs and company pages) require a session.
-  const isPublicAsset = ['.css', '.js', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.ico', '.webmanifest', '.txt']
-    .includes(path.extname(url.pathname).toLowerCase());
-  const isAppShell = url.pathname === '/' || url.pathname === '/index.html';
-  if (!isPublicAsset && !isAppShell) {
-    const signedIn = await currentUser(req);
-    if (!signedIn) {
-      const cleanPath = url.pathname.endsWith('/') ? url.pathname.slice(0, -1) : url.pathname;
-      const jobId = cleanPath.startsWith('/jobs/') ? cleanPath.slice('/jobs/'.length) : '';
-      const target = cleanPath === '/jobs' ? '#/jobs'
-        : (/^[0-9a-f-]{36}$/i.test(jobId) ? '#/job/' + jobId : '#/jobs');
-      res.writeHead(302, { Location: '/#/signup?next=' + encodeURIComponent(target), 'Cache-Control': 'no-store' });
-      return res.end();
-    }
-  }
+  // Job/company/SEO pages are public so visitors and Google can browse;
+  // account-only actions still require a session in the API.
 
   if (url.pathname === '/robots.txt') {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });

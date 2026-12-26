@@ -1318,13 +1318,12 @@ async function route() {
   const params = new URLSearchParams(queryPart || '');
   const seg = pathPart.split('/').filter(Boolean);
 
-  // Login wall: only authentication and legal-information pages are public.
-  // Every dashboard, job, company and profile route requires a valid session.
-  const publicRoutes = new Set(['signin', 'signup', 'forgot', 'reset', 'verify', 'privacy', 'terms', 'about']);
-  if (!me && (seg.length === 0 || !publicRoutes.has(seg[0]))) {
-    // First-time visitors must register before seeing any portal content.
-    // Returning users can choose Sign in from the registration screen.
-    const next = seg.length === 0 ? '#/dashboard' : hash;
+  // Visitors can browse home/jobs/companies without an account.
+  // Login is required only for apply, profile, dashboard and messages.
+  const publicRoutes = new Set(['signin', 'signup', 'forgot', 'reset', 'verify', 'privacy', 'terms', 'about', 'jobs', 'job', 'companies', 'company']);
+  const isApplyRoute = seg[0] === 'job' && seg[2] === 'apply';
+  if (!me && seg.length > 0 && (isApplyRoute || !publicRoutes.has(seg[0]))) {
+    const next = hash;
     const signUpParams = new URLSearchParams({ next });
     location.hash = '#/signup?' + signUpParams.toString();
     return pageSignUp(signUpParams);
