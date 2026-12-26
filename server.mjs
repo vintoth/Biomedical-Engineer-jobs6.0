@@ -476,6 +476,21 @@ const DEFAULT_FEEDS = [
 // Only biomedical-relevant roles are imported from broad company feeds.
 const RELEVANT_TITLE = /\b(biomedical|clinical engineer|clinical specialist|clinical support|field service|service engineer|customer support engineer|medical device|medical equipment|healthcare technolog|imaging engineer|equipment (engineer|technician|specialist)|application specialist|maintenance engineer|quality engineer|manufacturing engineer|validation engineer|regulatory (affairs )?(engineer|specialist)|product specialist|systems engineer|hardware engineer|r&d engineer|design engineer|process engineer|test engineer|supplier quality|sterilization|dialysis|ventilator|ultrasound|radiology|endoscopy|surgical (technologist|technician)|biomed|htm|clinical applications)\b/i;
 const STRICT_TITLE = /\b(biomedical|clinical engineer|clinical specialist|field service|medical device|medical equipment|healthcare technolog|biomed)\b/i;
+// Strong biomedical-only filter (2026-12-26): generic titles (field service,
+// quality, test, systems...) only pass with medical context in company or
+// description; known non-medical companies/fields never pass.
+const MEDICAL_CONTEXT = /\b(biomedical|bio-medical|medical|healthcare|health care|hospital|clinic|clinical|patient|dialysis|surgical|surgery|imaging|radiology|ultrasound|ventilator|defibrillator|ecg|mri|ct scan|endoscopy|steriliz|pharma|diagnostic|laboratory|life science|medtech|health system)\b/i;
+const NON_MEDICAL = /\b(wabtec|vonage|graphcore|texas instruments|everpure|stow group|hozah|tomra|voip|silicon|semiconductor|recycling|mining|waste|railway|locomotive|telecom)\b/i;
+const KNOWN_MEDICAL_COMPANY = /\b(medtronic|ge healthcare|abbott|baxter|danaher|qiagen|illumina|globus|solventum|fujifilm|agilent|sysmex|johnson|davita|zeiss|medline|werfen|perkinelmer|hamilton|zoll|waters|cleveland clinic|mayo clinic|intuitive|nmc|adaptHealth|brainlab|fresenius|philips|siemens|stryker|olympus|mindray|drager|getinge|terumo|roche|thermo|becton|cardinal|henry schein)\b/i;
+function isBiomedicalJob(j) {
+  const title = String(j.title || ''), company = String(j.company || '');
+  const desc = String(j.description || '');
+  if (!title || NON_MEDICAL.test(title + ' ' + company)) return false;
+  if (/\b(biomedical|bio-medical|clinical engineer|clinical specialist|clinical support|medical device|medical equipment|healthcare technolog|dialysis|ventilator|ultrasound|radiology|endoscopy|sterilization|biomed|clinical applications)\b/i.test(title)) return true;
+  if (!RELEVANT_TITLE.test(title)) return false;
+  // Generic engineering title: needs medical company or medical description.
+  return KNOWN_MEDICAL_COMPANY.test(company) || MEDICAL_CONTEXT.test(company + ' ' + desc.slice(0, 1500));
+}
 const COUNTRY_ALIASES = { 'united states of america': 'United States', 'usa': 'United States', 'us': 'United States', 'uae': 'United Arab Emirates', 'ae': 'United Arab Emirates', 'sa': 'Saudi Arabia', 'qa': 'Qatar', 'kw': 'Kuwait', 'om': 'Oman', 'bh': 'Bahrain', 'in': 'India', 'uk': 'United Kingdom', 'gb': 'United Kingdom', 'cn': 'China', 'de': 'Germany', 'dk': 'Denmark', 'se': 'Sweden', 'korea': 'South Korea', 'türkiye': 'Turkey' };
 const US_STATES = new Set(['alabama','alaska','arizona','arkansas','california','colorado','connecticut','delaware','florida','georgia','hawaii','idaho','illinois','indiana','iowa','kansas','kentucky','louisiana','maine','maryland','massachusetts','michigan','minnesota','mississippi','missouri','montana','nebraska','nevada','new hampshire','new jersey','new mexico','new york','north carolina','north dakota','ohio','oklahoma','oregon','pennsylvania','rhode island','south carolina','south dakota','tennessee','texas','utah','vermont','virginia','washington','west virginia','wisconsin','wyoming']);
 const KNOWN_COUNTRIES = ['India','United Arab Emirates','Saudi Arabia','Qatar','Kuwait','Oman','Bahrain','United States','United Kingdom','Germany','France','Ireland','Switzerland','Netherlands','Singapore','Australia','Canada','Japan','China','South Korea','Brazil','Mexico','Spain','Italy','Poland','Sweden','Denmark','Norway','Finland','Belgium','Austria','Portugal','Czech Republic','Hungary','Romania','Turkey','Israel','Egypt','South Africa','Malaysia','Thailand','Vietnam','Indonesia','Philippines','New Zealand'];
@@ -541,7 +556,7 @@ function normalizeFeed(feed, data) {
   // big company cannot flood the portal.
   const rank = j => regionForCountry(j.country) === 'India' ? 0 : regionForCountry(j.country) === 'Gulf' ? 1 : 2;
   return list
-    .filter(j => j.title && (feed.kind === 'arbeitnow' ? STRICT_TITLE : RELEVANT_TITLE).test(j.title))
+    .filter(j => isBiomedicalJob(j))
     .sort((a, b) => rank(a) - rank(b) || (b.posted_at || 0) - (a.posted_at || 0))
     .slice(0, 40);
 }
@@ -567,7 +582,7 @@ async function runScan() {
       if (text.trim().startsWith('{') || text.trim().startsWith('[')) {
         list = normalizeFeed(feed, JSON.parse(text));
       } else {
-        list = parseRss(text, feed.name).filter(j => RELEVANT_TITLE.test(j.title));
+        list = parseRss(text, feed.name).filter(j => isBiomedicalJob(j));
       }
       found += list.length;
       const r2 = await importJobs(list, feed.name);
@@ -944,6 +959,7 @@ async function api(req, res, url) {
     const timeZone = clean(url.searchParams.get('tz'), 80) || 'UTC';
     const startOfToday = startOfDayEpochInTimeZone(timeZone);
     rows = rows.filter(j => {
+      if (!j.employer_id && !isBiomedicalJob(j)) return false;
       if (j.deadline_at && Number(j.deadline_at) < now()) return false;
       if (region && region !== 'All' && j.region !== region) return false;
       if (country && country !== 'All' && j.country !== country) return false;
